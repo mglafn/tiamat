@@ -4,17 +4,26 @@
  * Number formatting and presentation helpers for currency, percentages, and identifiers.
  */
 
+const FIXED2 = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+
+function isNum(n: unknown): n is number {
+  return typeof n === 'number' && Number.isFinite(n)
+}
+
 export function usd(
   n: number | null | undefined,
   opts?: { compact?: boolean; fallback?: string }
 ): string {
-  if (n == null || typeof n !== 'number' || isNaN(n)) {
+  if (!isNum(n)) {
     return opts?.fallback ?? '—'
   }
   if (opts?.compact && Math.abs(n) >= 1000) {
     return `$${(n / 1000).toFixed(2)}K`
   }
-  return `$${n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+  return `$${FIXED2.format(n)}`
 }
 
 export function pct(
@@ -22,35 +31,25 @@ export function pct(
   withSign = true,
   opts?: { fallback?: string }
 ): string {
-  if (n == null || typeof n !== 'number' || isNaN(n)) {
+  if (!isNum(n)) {
     return opts?.fallback ?? '—'
   }
-  const s = withSign && n > 0 ? '+' : ''
-  return `${s}${n.toFixed(2)}%`
-}
-
-export function signClass(n: number | null | undefined): string {
-  if (n == null || typeof n !== 'number') return 'text-muted-foreground'
-  if (n > 0) return 'text-up'
-  if (n < 0) return 'text-down'
-  return 'text-muted-foreground'
+  const prefix = withSign && n > 0 ? '+' : ''
+  return `${prefix}${n.toFixed(2)}%`
 }
 
 export function shortUuid(uuid: string | null | undefined): string {
-  if (!uuid) return '0000-0000'
-  return uuid.slice(0, 4) + '-' + uuid.slice(-4)
+  if (!uuid) return '—'
+  return `${uuid.slice(0, 4)}-${uuid.slice(-4)}`
+}
+
+export function displayName(row: { uuid: string; name?: string | null }): string {
+  return row.name && row.name !== row.uuid ? row.name : shortUuid(row.uuid)
 }
 
 /** Signed currency with explicit +/- prefix, for waterfall deltas. */
 export function signedUsd(n: number | null | undefined): string {
-  if (n == null || typeof n !== 'number' || isNaN(n)) return '—'
+  if (!isNum(n)) return '—'
   const sign = n > 0 ? '+' : n < 0 ? '−' : ''
-  return `${sign}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-}
-
-/** Compact integer count, e.g. 1240 -> 1.24K. */
-export function count(n: number | null | undefined): string {
-  if (n == null || typeof n !== 'number' || isNaN(n)) return '—'
-  if (Math.abs(n) >= 1000) return `${(n / 1000).toFixed(1)}K`
-  return String(Math.round(n))
+  return `${sign}$${FIXED2.format(Math.abs(n))}`
 }

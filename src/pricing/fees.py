@@ -5,15 +5,84 @@ Single source of truth for TCGplayer Direct fee schedules, Card Kingdom store
 credit multipliers, and channel-aware landed acquisition basis.
 """
 
-from decimal import Decimal, ROUND_HALF_EVEN
 import math
+from dataclasses import dataclass
+from decimal import ROUND_HALF_EVEN, Decimal
 from typing import Literal, Union
+
 import numpy as np
 import pandas as pd
 
 from src.config import FEE_CONFIG
 
 Channel = Literal["direct", "spatial_ck", "buyer"]
+
+E4 = 10_000
+E6 = 1_000_000
+E10 = 10**10
+CENTS_PER_DOLLAR = 100
+
+CHANNEL_FREIGHT_USD: dict[Channel, float] = {
+    "direct": FEE_CONFIG["HUB_FREIGHT_USD"],
+    "spatial_ck": FEE_CONFIG["OUTBOUND_BATCH_FREIGHT_USD"],
+    "buyer": 0.0,
+}
+
+
+@dataclass(frozen=True)
+class _DirectSchedule:
+    floor_usd: Decimal
+    dead_min_usd: Decimal
+    dead_max_std_usd: Decimal
+    dead_max_pro_usd: Decimal
+    tier1_max_usd: Decimal
+    tier1_rate: Decimal
+    direct_fixed_usd: Decimal
+    commission_cap_usd: Decimal
+    direct_commission: Decimal
+    pro_fee: Decimal
+    processing_rate: Decimal
+    floor_e4: int
+    dead_min_e4: int
+    dead_max_std_e4: int
+    dead_max_pro_e4: int
+    tier1_max_e4: int
+    tier1_rate_e4: int
+    direct_fixed_e12: int
+    cap_e8: int
+    comm_e4: int
+    pro_e4: int
+    proc_e4: int
+
+
+def _build_direct_schedule() -> _DirectSchedule:
+    return _DirectSchedule(
+        floor_usd=Decimal(str(FEE_CONFIG["DIRECT_FLOOR_USD"])),
+        dead_min_usd=Decimal(str(FEE_CONFIG["DIRECT_DEAD_ZONE_MIN"])),
+        dead_max_std_usd=Decimal(str(FEE_CONFIG["DIRECT_DEAD_ZONE_MAX"])),
+        dead_max_pro_usd=Decimal(str(FEE_CONFIG["DIRECT_DEAD_ZONE_MAX_PRO"])),
+        tier1_max_usd=Decimal(str(FEE_CONFIG["DIRECT_TIER1_MAX_USD"])),
+        tier1_rate=Decimal(str(FEE_CONFIG["DIRECT_TIER1_RATE"])),
+        direct_fixed_usd=Decimal(str(FEE_CONFIG["DIRECT_FIXED_USD"])),
+        commission_cap_usd=Decimal(str(FEE_CONFIG["COMMISSION_CAP_USD"])),
+        direct_commission=Decimal(str(FEE_CONFIG["DIRECT_COMMISSION"])),
+        pro_fee=Decimal(str(FEE_CONFIG["PRO_FEE"])),
+        processing_rate=Decimal(str(FEE_CONFIG["PROCESSING_RATE"])),
+        floor_e4=int(round(FEE_CONFIG["DIRECT_FLOOR_USD"] * E4)),
+        dead_min_e4=int(round(FEE_CONFIG["DIRECT_DEAD_ZONE_MIN"] * E4)),
+        dead_max_std_e4=int(round(FEE_CONFIG["DIRECT_DEAD_ZONE_MAX"] * E4)),
+        dead_max_pro_e4=int(round(FEE_CONFIG["DIRECT_DEAD_ZONE_MAX_PRO"] * E4)),
+        tier1_max_e4=int(round(FEE_CONFIG["DIRECT_TIER1_MAX_USD"] * E4)),
+        tier1_rate_e4=int(round(FEE_CONFIG["DIRECT_TIER1_RATE"] * E4)),
+        direct_fixed_e12=int(round(FEE_CONFIG["DIRECT_FIXED_USD"] * CENTS_PER_DOLLAR)) * E10,
+        cap_e8=int(round(FEE_CONFIG["COMMISSION_CAP_USD"] * CENTS_PER_DOLLAR)) * E6,
+        comm_e4=int(round(FEE_CONFIG["DIRECT_COMMISSION"] * E4)),
+        pro_e4=int(round(FEE_CONFIG["PRO_FEE"] * E4)),
+        proc_e4=int(round(FEE_CONFIG["PROCESSING_RATE"] * E4)),
+    )
+
+
+_DIRECT = _build_direct_schedule()
 
 
 def _round_half_even_div(num: np.ndarray, denom: int) -> np.ndarray:
@@ -35,7 +104,7 @@ def calculate_direct_payout(
     Exact Decimal (ROUND_HALF_EVEN) TCGplayer Direct seller net payout.
     - < $0.40: ineligible ($0.00)
     - $0.40 - $2.49: flat 50% fee (commission, Pro, and processing waived)
-    - >= $2.50: $1.12 Direct + 8.95% commission (cap $75) + [2.5% Pro (cap $75)] + 2.5% gross processing
+    - >= $2.50: $1.12 Direct + 8.95% commission (cap $75) + [2.5% Pro (cap $75)] + 2.5% gross
     """
     f_price = float(price)
     if not math.isfinite(f_price) or f_price <= 0.0:
@@ -44,36 +113,28 @@ def calculate_direct_payout(
     d_price = Decimal(str(round(f_price, 4)))
     d_tax = Decimal(str(round(float(tax_rate), 4)))
 
-    if d_price < Decimal(str(FEE_CONFIG["DIRECT_FLOOR_USD"])):
+    if d_price < _DIRECT.floor_usd:
         return 0.00
 
-    dead_min = Decimal(str(FEE_CONFIG["DIRECT_DEAD_ZONE_MIN"]))
-    dead_max_key = "DIRECT_DEAD_ZONE_MAX_PRO" if is_pro else "DIRECT_DEAD_ZONE_MAX"
-    dead_max = Decimal(str(FEE_CONFIG[dead_max_key]))
-    if clamp_dead_zone and dead_min <= d_price <= dead_max:
-        d_price = Decimal(str(FEE_CONFIG["DIRECT_TIER1_MAX_USD"]))
+    dead_max = _DIRECT.dead_max_pro_usd if is_pro else _DIRECT.dead_max_std_usd
+    if clamp_dead_zone and _DIRECT.dead_min_usd <= d_price <= dead_max:
+        d_price = _DIRECT.tier1_max_usd
 
-    if d_price < dead_min:
-        tier1_rate = Decimal(str(FEE_CONFIG["DIRECT_TIER1_RATE"]))
-        fee = (d_price * tier1_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
+    if d_price < _DIRECT.dead_min_usd:
+        fee = (d_price * _DIRECT.tier1_rate).quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN)
         payout = max(Decimal("0.00"), d_price - fee)
         return float(payout.quantize(Decimal("0.01"), rounding=ROUND_HALF_EVEN))
 
-    direct_fixed = Decimal(str(FEE_CONFIG["DIRECT_FIXED_USD"]))
-    commission_cap = Decimal(str(FEE_CONFIG["COMMISSION_CAP_USD"]))
-    commission_rate = Decimal(str(FEE_CONFIG["DIRECT_COMMISSION"]))
-    commission = min(d_price * commission_rate, commission_cap)
-
+    commission = min(d_price * _DIRECT.direct_commission, _DIRECT.commission_cap_usd)
     pro_fee = (
-        min(d_price * Decimal(str(FEE_CONFIG["PRO_FEE"])), commission_cap)
-        if is_pro
-        else Decimal("0.00")
+        min(d_price * _DIRECT.pro_fee, _DIRECT.commission_cap_usd) if is_pro else Decimal("0.00")
     )
 
+    # PLACEHOLDER (HQ-06): Gross tax multiplier included in Direct processing base
     gross_total = d_price * (Decimal("1.00") + d_tax)
-    processing_fee = gross_total * Decimal(str(FEE_CONFIG["PROCESSING_RATE"]))
+    processing_fee = gross_total * _DIRECT.processing_rate
 
-    total_fee = (direct_fixed + commission + pro_fee + processing_fee).quantize(
+    total_fee = (_DIRECT.direct_fixed_usd + commission + pro_fee + processing_fee).quantize(
         Decimal("0.01"), rounding=ROUND_HALF_EVEN
     )
     payout = max(Decimal("0.00"), d_price - total_fee)
@@ -103,57 +164,73 @@ def calculate_direct_payout_series(
         else np.asarray(prices, dtype=np.float64)
     )
     p_clean = np.where(np.isfinite(p_arr) & (p_arr > 0.0), p_arr, 0.0)
-    p_e4 = np.rint(p_clean * 10_000.0).astype(np.int64)
+    p_e4 = np.rint(p_clean * E4).astype(np.int64)
 
-    floor_e4 = int(round(FEE_CONFIG["DIRECT_FLOOR_USD"] * 10_000))
-    dead_min_e4 = int(round(FEE_CONFIG["DIRECT_DEAD_ZONE_MIN"] * 10_000))
-    dead_max_key = "DIRECT_DEAD_ZONE_MAX_PRO" if is_pro else "DIRECT_DEAD_ZONE_MAX"
-    dead_max_e4 = int(round(FEE_CONFIG[dead_max_key] * 10_000))
-    tier1_max_e4 = int(round(FEE_CONFIG["DIRECT_TIER1_MAX_USD"] * 10_000))
-
+    dead_max_e4 = _DIRECT.dead_max_pro_e4 if is_pro else _DIRECT.dead_max_std_e4
     if clamp_dead_zone:
-        in_dead_zone = (p_e4 >= dead_min_e4) & (p_e4 <= dead_max_e4)
-        p_e4 = np.where(in_dead_zone, tier1_max_e4, p_e4)
+        in_dead_zone = (p_e4 >= _DIRECT.dead_min_e4) & (p_e4 <= dead_max_e4)
+        p_e4 = np.where(in_dead_zone, _DIRECT.tier1_max_e4, p_e4)
 
-    tier1_rate_e4 = int(round(FEE_CONFIG["DIRECT_TIER1_RATE"] * 10_000))
-    tier1_fee_cents = _round_half_even_div(p_e4 * tier1_rate_e4, 1_000_000)
+    tier1_fee_cents = _round_half_even_div(p_e4 * _DIRECT.tier1_rate_e4, E6)
 
-    direct_fixed_e12 = int(round(FEE_CONFIG["DIRECT_FIXED_USD"] * 100)) * (10**10)
-    cap_e8 = int(round(FEE_CONFIG["COMMISSION_CAP_USD"] * 100)) * (10**6)
-    comm_e4 = int(round(FEE_CONFIG["DIRECT_COMMISSION"] * 10_000))
-    comm_e12 = np.minimum(p_e4 * comm_e4, cap_e8) * (10**4)
+    comm_e12 = np.minimum(p_e4 * _DIRECT.comm_e4, _DIRECT.cap_e8) * E4
+    pro_e12 = np.minimum(p_e4 * _DIRECT.pro_e4, _DIRECT.cap_e8) * E4 if is_pro else 0
 
-    if is_pro:
-        pro_e4 = int(round(FEE_CONFIG["PRO_FEE"] * 10_000))
-        pro_e12 = np.minimum(p_e4 * pro_e4, cap_e8) * (10**4)
-    else:
-        pro_e12 = 0
+    tax_e4 = int(Decimal(str(round(float(tax_rate), 4))) * E4)
+    # PLACEHOLDER (HQ-06): Gross tax multiplier included in Direct processing base
+    proc_e12 = p_e4 * (E4 + tax_e4) * _DIRECT.proc_e4
 
-    tax_e4 = int(Decimal(str(round(float(tax_rate), 4))) * 10_000)
-    proc_e4 = int(round(FEE_CONFIG["PROCESSING_RATE"] * 10_000))
-    proc_e12 = p_e4 * (10_000 + tax_e4) * proc_e4
+    tier2_fee_e12 = _DIRECT.direct_fixed_e12 + comm_e12 + pro_e12 + proc_e12
+    tier2_fee_cents = _round_half_even_div(tier2_fee_e12, E10)
 
-    tier2_fee_e12 = direct_fixed_e12 + comm_e12 + pro_e12 + proc_e12
-    tier2_fee_cents = _round_half_even_div(tier2_fee_e12, 10**10)
-
-    fee_cents = np.where(p_e4 < dead_min_e4, tier1_fee_cents, tier2_fee_cents)
-    payout_e4 = np.maximum(0, p_e4 - fee_cents * 100)
-    payout_cents = _round_half_even_div(payout_e4, 100)
-    payout = np.where(p_e4 < floor_e4, 0.0, payout_cents / 100.0)
+    fee_cents = np.where(p_e4 < _DIRECT.dead_min_e4, tier1_fee_cents, tier2_fee_cents)
+    payout_e4 = np.maximum(0, p_e4 - fee_cents * CENTS_PER_DOLLAR)
+    payout_cents = _round_half_even_div(payout_e4, CENTS_PER_DOLLAR)
+    payout = np.where(p_e4 < _DIRECT.floor_e4, 0.0, payout_cents / CENTS_PER_DOLLAR)
 
     if is_series:
         return pd.Series(payout, index=index, dtype=np.float64)
     return payout
 
 
+def derive_dead_zone_max(
+    is_pro: bool = False,
+    tax_rate: float = FEE_CONFIG["DEFAULT_TAX_RATE"],
+) -> float:
+    """
+    Derive the highest cent >= DIRECT_DEAD_ZONE_MIN whose unclamped Direct payout
+    remains strictly below the $2.49 Tier-1 payout.
+    """
+    tier1_max = calculate_direct_payout(
+        FEE_CONFIG["DIRECT_TIER1_MAX_USD"],
+        tax_rate=tax_rate,
+        clamp_dead_zone=False,
+        is_pro=is_pro,
+    )
+    cents = int(round(FEE_CONFIG["DIRECT_DEAD_ZONE_MIN"] * CENTS_PER_DOLLAR))
+    while cents <= E4:
+        payout = calculate_direct_payout(
+            cents / CENTS_PER_DOLLAR,
+            tax_rate=tax_rate,
+            clamp_dead_zone=False,
+            is_pro=is_pro,
+        )
+        if payout >= tier1_max:
+            return (cents - 1) / CENTS_PER_DOLLAR
+        cents += 1
+    raise RuntimeError("Failed to locate Direct dead-zone recovery parity threshold")
+
+
 def _channel_freight(channel: Channel) -> float:
-    if channel == "direct":
-        return FEE_CONFIG["HUB_FREIGHT_USD"]
-    if channel == "spatial_ck":
-        return FEE_CONFIG["OUTBOUND_BATCH_FREIGHT_USD"]
-    if channel == "buyer":
-        return 0.0
-    raise ValueError(f"Unsupported channel '{channel}'")
+    if channel not in CHANNEL_FREIGHT_USD:
+        raise ValueError(f"Unsupported channel '{channel}'")
+    return CHANNEL_FREIGHT_USD[channel]
+
+
+def _inbound_postage_scalar(price: float) -> float:
+    if price < FEE_CONFIG["INBOUND_POSTAGE_THRESHOLD_USD"]:
+        return FEE_CONFIG["INBOUND_POSTAGE_LOW_USD"]
+    return FEE_CONFIG["INBOUND_POSTAGE_HIGH_USD"]
 
 
 def landed_basis(
@@ -162,12 +239,9 @@ def landed_basis(
     channel: Channel = "direct",
 ) -> float:
     """Scalar landed acquisition cost including sales tax, inbound postage, and channel freight."""
-    inbound = (
-        FEE_CONFIG["INBOUND_POSTAGE_LOW_USD"]
-        if price < FEE_CONFIG["INBOUND_POSTAGE_THRESHOLD_USD"]
-        else FEE_CONFIG["INBOUND_POSTAGE_HIGH_USD"]
+    return float(
+        (price * (1.0 + tax_rate)) + _inbound_postage_scalar(price) + _channel_freight(channel)
     )
-    return float((price * (1.0 + tax_rate)) + inbound + _channel_freight(channel))
 
 
 def landed_basis_series(

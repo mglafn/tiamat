@@ -1,5 +1,15 @@
 # .dockerignore
 data/raw/
+data/*.duckdb
 AllPrices.json
+cards.csv
+*.xz
+repomix-output.xml
 node_modules/
-.git
+.next/
+.git/
+.github/
+.pytest_cache/
+venv/
+.venv/
+test/

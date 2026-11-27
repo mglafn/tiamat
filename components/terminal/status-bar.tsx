@@ -2,22 +2,20 @@
 
 import { useEffect, useState } from 'react'
 import { Search } from 'lucide-react'
-import { useHealth } from '@/lib/hooks'
+import { useEngineStatus } from '@/lib/hooks'
+import type { TerminalMode } from '@/lib/types'
 
 interface StatusBarProps {
   onOpenSearch: () => void
-  mode?: 'NORMAL' | 'BATCH' | 'SEARCH'
+  mode?: TerminalMode
 }
 
-export function StatusBar({
-  onOpenSearch,
-  mode = 'NORMAL',
-}: StatusBarProps) {
+export function StatusBar({ onOpenSearch, mode = 'NORMAL' }: StatusBarProps) {
   const [clock, setClock] = useState('--:--:--')
-  const { data: health } = useHealth()
-  const dbConnected = health?.db_connected ?? true
-  const modelReady = health?.model_loaded ?? true
-  const isHealthy = health?.status === 'healthy' || !health
+  const engine = useEngineStatus()
+  const dbConnected = engine.dbConnected ?? true
+  const modelReady = engine.modelLoaded ?? true
+  const isHealthy = engine.state === 'online' || engine.state === 'checking'
 
   useEffect(() => {
     const tick = () => {

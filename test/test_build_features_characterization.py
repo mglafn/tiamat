@@ -1,8 +1,7 @@
 """
 test/test_build_features_characterization.py
 --------------------------------------------
-Deterministic fixture-DB characterization tests for build_analytical_features()
-prior to SQL CTE cleanup and P0 feature engineering fixes.
+Deterministic fixture-DB characterization tests for build_analytical_features().
 """
 
 from datetime import date, timedelta
@@ -29,9 +28,9 @@ def _insert_price_series(
     conn.executemany("INSERT INTO fact_prices VALUES (?, ?, ?, ?, ?, ?, ?)", rows)
 
 
-@pytest.fixture()
-def features_fixture_db(tmp_path: Path) -> Path:
-    db_path = tmp_path / "features_fixture.duckdb"
+@pytest.fixture(scope="module")
+def built_features_db(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    db_path = tmp_path_factory.mktemp("features_fixture") / "features_fixture.duckdb"
     conn = duckdb.connect(str(db_path))
     conn.execute(PRICE_ENUM_DDL)
     conn.execute(
@@ -117,60 +116,74 @@ def features_fixture_db(tmp_path: Path) -> Path:
         [start + timedelta(days=17)],
     )
     conn.close()
+
+    build_analytical_features(db_path=db_path)
     return db_path
 
 
-def test_characterize_build_analytical_features(features_fixture_db: Path):
-    build_analytical_features(db_path=features_fixture_db)
-
-    conn = duckdb.connect(str(features_fixture_db), read_only=True)
+@pytest.fixture()
+def db_conn(built_features_db: Path):
+    conn = duckdb.connect(str(built_features_db), read_only=True)
     try:
-        cols = {row[0] for row in conn.execute("DESCRIBE fact_card_features").fetchall()}
-        assert set(FEATURE_COLS).issubset(cols)
-
-        latest_regimes = dict(
-            conn.execute(
-                """
-                SELECT uuid, microstructure_regime
-                FROM fact_card_features
-                WHERE price_date = DATE '2026-09-18'
-                """
-            ).fetchall()
-        )
-        assert latest_regimes["flat-card"] == "NOISE_BOUND"
-        assert latest_regimes["knife-card"] == "FALLING_KNIFE"
-        assert latest_regimes["bottom-card"] == "CONFIRMED_LOCAL_BOTTOM"
-
-        first_regime = conn.execute(
-            """
-            SELECT microstructure_regime
-            FROM fact_card_features
-            WHERE uuid = 'flat-card' AND price_date = DATE '2026-09-01'
-            """
-        ).fetchone()[0]
-        assert first_regime == "INSUFFICIENT_HISTORY"
-
-        flat_target = conn.execute(
-            """
-            SELECT target_return_7d_pct
-            FROM fact_training_dataset
-            WHERE uuid = 'flat-card' AND price_date = DATE '2026-09-01'
-            """
-        ).fetchone()[0]
-        assert flat_target == pytest.approx(0.0)
-
-        arb_rows = conn.execute(
-            """
-            SELECT uuid, tcg_price, ck_price, price_spread, spread_pct
-            FROM fact_arbitrage_opportunities
-            """
-        ).fetchall()
-        assert len(arb_rows) == 1
-        uuid, tcg_p, ck_p, spread, spread_pct = arb_rows[0]
-        assert uuid == "flat-card"
-        assert tcg_p == pytest.approx(10.00)
-        assert ck_p == pytest.approx(15.00)
-        assert spread == pytest.approx(8.51)
-        assert spread_pct == pytest.approx(77.43)
+        yield conn
     finally:
         conn.close()
+
+
+def test_feature_store_contains_all_model_columns(db_conn: duckdb.DuckDBPyConnection):
+    cols = {row[0] for row in db_conn.execute("DESCRIBE fact_card_features").fetchall()}
+    assert set(FEATURE_COLS).issubset(cols)
+
+
+def test_microstructure_regimes_classified_on_latest_date(db_conn: duckdb.DuckDBPyConnection):
+    latest_regimes = dict(
+        db_conn.execute(
+            """
+            SELECT uuid, microstructure_regime
+            FROM fact_card_features
+            WHERE price_date = DATE '2026-09-18'
+            """
+        ).fetchall()
+    )
+    assert latest_regimes["flat-card"] == "NOISE_BOUND"
+    assert latest_regimes["knife-card"] == "FALLING_KNIFE"
+    assert latest_regimes["bottom-card"] == "CONFIRMED_LOCAL_BOTTOM"
+
+
+def test_first_observation_regime_is_insufficient_history(db_conn: duckdb.DuckDBPyConnection):
+    first_regime = db_conn.execute(
+        """
+        SELECT microstructure_regime
+        FROM fact_card_features
+        WHERE uuid = 'flat-card' AND price_date = DATE '2026-09-01'
+        """
+    ).fetchone()[0]
+    assert first_regime == "INSUFFICIENT_HISTORY"
+
+
+def test_training_dataset_forward_target_return(db_conn: duckdb.DuckDBPyConnection):
+    flat_target = db_conn.execute(
+        """
+        SELECT target_return_7d_pct
+        FROM fact_training_dataset
+        WHERE uuid = 'flat-card' AND price_date = DATE '2026-09-01'
+        """
+    ).fetchone()[0]
+    assert flat_target == pytest.approx(0.0)
+
+
+@pytest.mark.fee_contract
+def test_arbitrage_opportunities_asof_spread(db_conn: duckdb.DuckDBPyConnection):
+    arb_rows = db_conn.execute(
+        """
+        SELECT uuid, tcg_price, ck_price, price_spread, spread_pct
+        FROM fact_arbitrage_opportunities
+        """
+    ).fetchall()
+    assert len(arb_rows) == 1
+    uuid, tcg_p, ck_p, spread, spread_pct = arb_rows[0]
+    assert uuid == "flat-card"
+    assert tcg_p == pytest.approx(10.00)
+    assert ck_p == pytest.approx(15.00)
+    assert spread == pytest.approx(8.51)
+    assert spread_pct == pytest.approx(77.43)

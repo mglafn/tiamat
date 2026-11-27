@@ -2,20 +2,51 @@
 src/analytics/verify_buyer_dips.py
 -----------------------------------
 Holdout & Microstructure Regime Evaluator for Generalist Buyers.
-PLACEHOLDER: Evaluates static holdout predictions and SQL regime slices
+PLACEHOLDER (HQ-08): Evaluates static holdout predictions and SQL regime slices
 (does not retrain quantile models across CPCV folds).
 """
 
 import itertools
+from dataclasses import dataclass, field
 from pathlib import Path
-import sys
-import duckdb
+from typing import Optional
+
 import numpy as np
 import pandas as pd
 
-from src.analytics.inference import predict_buyer_breakout, try_load_forecast_bundle
+from src.analytics.inference import (
+    fill_feature_defaults,
+    predict_buyer_breakout,
+    try_load_forecast_bundle,
+)
+from src.analytics.queries import load_cpcv_buyer_frame
+from src.cli.console import print_msg
 from src.cli.reports import render_cpcv_scorecard
-from src.config import DB_PATH, EVAL_CONFIG, FEATURE_COLS, MODEL_CONFIG, MODEL_PATH
+from src.config import DB_PATH, EVAL_CONFIG, MODEL_CONFIG, MODEL_PATH, TRAINING_CONFIG
+
+
+@dataclass
+class SignalTally:
+    """Accumulator for empirical trigger count, hit count, and realized forward returns."""
+
+    entries: int = 0
+    hits: int = 0
+    returns: list[float] = field(default_factory=list)
+
+    def add(self, frame: pd.DataFrame, hit_mask: pd.Series) -> None:
+        self.entries += len(frame)
+        self.hits += int(hit_mask.sum())
+        self.returns.extend(frame["target_return_7d_pct"].tolist())
+
+    @property
+    def accuracy_pct(self) -> float:
+        if self.entries == 0:
+            return 0.0
+        return (self.hits / self.entries) * 100.0
+
+    @property
+    def avg_return_pct(self) -> float:
+        return float(np.mean(self.returns)) if self.returns else 0.0
 
 
 class PurgedGroupTimeSeriesSplitter:
@@ -38,8 +69,8 @@ class PurgedGroupTimeSeriesSplitter:
 
     def split(self, df: pd.DataFrame, date_column: str = "price_date"):
         dates = pd.to_datetime(df[date_column]).sort_values().unique()
-        T = len(dates)
-        embargo_length = max(self.purge_horizon, int(np.floor(self.embargo_pct * T)))
+        total_dates = len(dates)
+        embargo_length = max(self.purge_horizon, int(np.floor(self.embargo_pct * total_dates)))
 
         group_bounds = np.array_split(dates, self.n_groups)
         group_indices = list(range(self.n_groups))
@@ -47,10 +78,10 @@ class PurgedGroupTimeSeriesSplitter:
 
         for test_groups in test_combinations:
             test_dates_set = set()
-            for g in test_groups:
-                test_dates_set.update(group_bounds[g])
+            for group_idx in test_groups:
+                test_dates_set.update(group_bounds[group_idx])
 
-            test_dates = sorted(list(test_dates_set))
+            test_dates = sorted(test_dates_set)
             test_start, test_end = test_dates[0], test_dates[-1]
 
             purge_start = test_start - pd.Timedelta(days=self.purge_horizon)
@@ -62,42 +93,25 @@ class PurgedGroupTimeSeriesSplitter:
             yield np.where(train_mask)[0], np.where(test_mask)[0]
 
 
-def run_cpcv_buyer_verification(db_path: Path = DB_PATH, model_path: Path = MODEL_PATH):
+def run_cpcv_buyer_verification(
+    db_path: Path = DB_PATH, model_path: Path = MODEL_PATH
+) -> Optional[dict[str, float | int]]:
     if not db_path.exists():
-        print(f"Database not found at {db_path}", file=sys.stderr)
-        return
+        print_msg(f"[bold red]Error:[/bold red] Database not found at {db_path}", err=True)
+        return None
 
-    feature_select_sql = ", ".join([f"f.{col}" for col in FEATURE_COLS])
-
-    conn = duckdb.connect(str(db_path), read_only=True)
-    query = f"""
-        SELECT
-            t.uuid, t.finish, t.price_date, t.current_price, t.target_return_7d_pct,
-            f.sma_30, f.microstructure_regime,
-            {feature_select_sql},
-            COALESCE(d.name, t.uuid) AS name,
-            COALESCE(d.set_code, 'OTC') AS set_code
-        FROM fact_training_dataset t
-        JOIN fact_card_features f 
-            ON t.uuid = f.uuid AND t.finish = f.finish AND t.price_date = f.price_date
-        LEFT JOIN dim_cards d ON t.uuid = d.uuid
-        WHERE t.current_price >= 1.00
-          AND f.sma_30 IS NOT NULL AND f.sma_30 > 0
-        ORDER BY t.price_date ASC
-    """
     try:
-        df = conn.execute(query).fetchdf()
-    except Exception as e:
-        conn.close()
-        print(f"\n[Database Query Error]: {e}")
-        print("Please ensure `python -m src.analytics.build_features` has finished executing.\n")
-        return
-
-    conn.close()
+        df = load_cpcv_buyer_frame(db_path, min_price=TRAINING_CONFIG["MIN_PRICE_USD"])
+    except Exception as exc:
+        print_msg(f"\n[bold red][Database Query Error]:[/bold red] {exc}")
+        print_msg(
+            "Please ensure `python -m src.analytics.build_features` has finished executing.\n"
+        )
+        return None
 
     if len(df) == 0:
-        print("No records available for backtesting.", file=sys.stderr)
-        return
+        print_msg("[yellow]No records available for backtesting.[/yellow]", err=True)
+        return None
 
     df["price_date"] = pd.to_datetime(df["price_date"])
     cfg = EVAL_CONFIG
@@ -112,9 +126,9 @@ def run_cpcv_buyer_verification(db_path: Path = DB_PATH, model_path: Path = MODE
         purge_horizon=cfg["PURGE_HORIZON_DAYS"],
     )
 
-    total_floor_entries, floor_held, floor_returns = 0, 0, []
-    total_knife_vetoes, knife_bleed, knife_returns = 0, 0, []
-    total_radar_alerts, radar_spikes, radar_returns = 0, 0, []
+    floor_tally = SignalTally()
+    knife_tally = SignalTally()
+    radar_tally = SignalTally()
     seen_dates = set()
 
     for _, test_idx in splitter.split(df, "price_date"):
@@ -128,48 +142,29 @@ def run_cpcv_buyer_verification(db_path: Path = DB_PATH, model_path: Path = MODE
             continue
         seen_dates.update(test_df["price_date"].unique())
 
-        # Signal 1: Confirmed Floor (Scale-Invariant Deceleration)
-        floor_mask = test_df["microstructure_regime"] == "CONFIRMED_LOCAL_BOTTOM"
-        floors = test_df[floor_mask]
-        total_floor_entries += len(floors)
-        floor_held += int((floors["target_return_7d_pct"] >= cfg["SUPPORT_CUSHION_PCT"]).sum())
-        floor_returns.extend(floors["target_return_7d_pct"].tolist())
+        floors = test_df[test_df["microstructure_regime"] == "CONFIRMED_LOCAL_BOTTOM"]
+        floor_tally.add(floors, floors["target_return_7d_pct"] >= cfg["SUPPORT_CUSHION_PCT"])
 
-        # Signal 2: True Falling Knife (Scale-Invariant Downward Acceleration)
-        knife_mask = test_df["microstructure_regime"] == "FALLING_KNIFE"
-        knives = test_df[knife_mask]
-        total_knife_vetoes += len(knives)
-        knife_bleed += int((knives["target_return_7d_pct"] < 0.0).sum())
-        knife_returns.extend(knives["target_return_7d_pct"].tolist())
+        knives = test_df[test_df["microstructure_regime"] == "FALLING_KNIFE"]
+        knife_tally.add(knives, knives["target_return_7d_pct"] < 0.0)
 
-        # Signal 3: Buyer Radar Pre-Spike Breakout (strictly OOS >= split_date to prevent training/calib leakage)
+        # Buyer Radar Pre-Spike Breakout (strictly OOS >= split_date to avoid leakage)
         if buyer_radar_available and bundle is not None:
             oos_df = (
                 test_df[test_df["price_date"] >= oos_cutoff] if oos_cutoff is not None else test_df
             )
             if len(oos_df) > 0:
-                X_test_sub = oos_df[list(bundle.feature_cols)].fillna(0.0)
+                X_test_sub = fill_feature_defaults(oos_df, bundle.feature_cols)
                 calibrated_p, _ = predict_buyer_breakout(bundle, X_test_sub)
                 spike_alerts = oos_df[calibrated_p >= bundle.tau_buyer_radar]
-                total_radar_alerts += len(spike_alerts)
-                radar_spikes += int(
-                    (
-                        spike_alerts["target_return_7d_pct"] >= MODEL_CONFIG["SPIKE_THRESHOLD_PCT"]
-                    ).sum()
+                radar_tally.add(
+                    spike_alerts,
+                    spike_alerts["target_return_7d_pct"] >= MODEL_CONFIG["SPIKE_THRESHOLD_PCT"],
                 )
-                radar_returns.extend(spike_alerts["target_return_7d_pct"].tolist())
-    floor_acc = (floor_held / max(1, total_floor_entries)) * 100.0
-    floor_avg = np.mean(floor_returns) if floor_returns else 0.0
-    knife_acc = (knife_bleed / max(1, total_knife_vetoes)) * 100.0
-    knife_avg = np.mean(knife_returns) if knife_returns else 0.0
-    radar_acc = (
-        (radar_spikes / max(1, total_radar_alerts)) * 100.0 if total_radar_alerts > 0 else 0.0
-    )
-    radar_avg = np.mean(radar_returns) if radar_returns else 0.0
 
     floor_df_all = df[df["microstructure_regime"] == "CONFIRMED_LOCAL_BOTTOM"]
     buyer_alpha = (
-        (
+        float(
             (
                 (floor_df_all["sma_30"] - floor_df_all["current_price"]) / floor_df_all["sma_30"]
             ).mean()
@@ -178,33 +173,34 @@ def run_cpcv_buyer_verification(db_path: Path = DB_PATH, model_path: Path = MODE
         if len(floor_df_all) > 0
         else 0.0
     )
-    dar = (
-        (np.array(floor_returns) > cfg["DRAWDOWN_TOLERANCE_PCT"]).mean() * 100.0
-        if floor_returns
+    drawdown_avoidance_rate_pct = (
+        float((np.array(floor_tally.returns) > cfg["DRAWDOWN_TOLERANCE_PCT"]).mean() * 100.0)
+        if floor_tally.returns
         else 0.0
     )
-    fir = (
-        (np.array(floor_returns) >= cfg["SUPPORT_CUSHION_PCT"]).mean() * 100.0
-        if floor_returns
+    floor_integrity_rate_pct = (
+        float((np.array(floor_tally.returns) >= cfg["SUPPORT_CUSHION_PCT"]).mean() * 100.0)
+        if floor_tally.returns
         else 0.0
     )
 
-    render_cpcv_scorecard(
-        total_instances=len(df),
-        total_floor_entries=total_floor_entries,
-        floor_acc=floor_acc,
-        floor_avg=floor_avg,
-        total_knife_vetoes=total_knife_vetoes,
-        knife_acc=knife_acc,
-        knife_avg=knife_avg,
-        total_radar_alerts=total_radar_alerts,
-        radar_acc=radar_acc,
-        radar_avg=radar_avg,
-        buyer_alpha=buyer_alpha,
-        dar=dar,
-        fir=fir,
-        cfg=cfg,
-    )
+    metrics = {
+        "total_instances": len(df),
+        "total_floor_entries": floor_tally.entries,
+        "floor_acc": floor_tally.accuracy_pct,
+        "floor_avg": floor_tally.avg_return_pct,
+        "total_knife_vetoes": knife_tally.entries,
+        "knife_acc": knife_tally.accuracy_pct,
+        "knife_avg": knife_tally.avg_return_pct,
+        "total_radar_alerts": radar_tally.entries,
+        "radar_acc": radar_tally.accuracy_pct,
+        "radar_avg": radar_tally.avg_return_pct,
+        "buyer_alpha": buyer_alpha,
+        "dar": drawdown_avoidance_rate_pct,
+        "fir": floor_integrity_rate_pct,
+    }
+    render_cpcv_scorecard(**metrics, cfg=cfg)
+    return metrics
 
 
 if __name__ == "__main__":

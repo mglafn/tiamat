@@ -1,49 +1,55 @@
-from fastapi.testclient import TestClient
-from src.api.main import (
-    app,
-    sanitize_features_for_inference,
-    ALLOWED_FEATURE_COLS,
-)
-from src.pricing.fees import calculate_direct_payout
 from src.analytics.condition import evaluate_condition_haircut
 from src.analytics.sizing import calculate_position_size
-
-client = TestClient(app)
-
-
-def test_health_endpoint():
-    response = client.get("/health")
-    assert response.status_code == 200
-    data = response.json()
-    assert "status" in data
-    assert "db_connected" in data
-    assert "model_loaded" in data
+from src.api.main import (
+    ALLOWED_FEATURE_COLS,
+    app,
+    sanitize_features_for_inference,
+)
+from src.pricing.fees import calculate_direct_payout
 
 
-def test_docs_redirect():
-    response = client.get("/", follow_redirects=False)
+def test_health_endpoint(api_client):
+    assert app.title
+    live = api_client.get("/health")
+    assert live.status_code == 200
+    assert live.json() == {"status": "healthy", "db_connected": True, "model_loaded": True}
+
+
+def test_health_endpoint_degraded(no_db_client):
+    degraded = no_db_client.get("/health")
+    assert degraded.status_code == 200
+    assert degraded.json() == {"status": "degraded", "db_connected": False, "model_loaded": False}
+
+
+def test_docs_redirect(api_client):
+    response = api_client.get("/", follow_redirects=False)
     assert response.status_code in [302, 307]
     assert response.headers["location"] == "/docs"
 
 
-def test_search_validation():
-    response = client.get("/api/v1/search?name=a")
-    assert response.status_code in [422, 503]
+def test_search_validation(api_client):
+    short_res = api_client.get("/api/v1/search?name=a")
+    assert short_res.status_code == 422
+
+    ok_res = api_client.get("/api/v1/search?name=Alpha")
+    assert ok_res.status_code == 200
+    rows = ok_res.json()
+    assert len(rows) == 1
+    assert rows[0]["uuid"] == "uuid-a"
 
 
-def test_arbitrage_endpoint_contract():
-    response = client.get("/api/v1/arbitrage?min_spread=0&limit=5")
-    assert response.status_code in [200, 503]
-    if response.status_code == 200:
-        data = response.json()
-        assert isinstance(data, list)
-        if len(data) > 0:
-            item = data[0]
-            assert "uuid" in item
-            assert "tcg_price" in item
-            assert "ck_price" in item
-            assert "price_spread" in item
-            assert "spread_pct" in item
+def test_arbitrage_endpoint_contract(api_client):
+    response = api_client.get("/api/v1/arbitrage?min_spread=0&limit=5")
+    assert response.status_code == 200
+    data = response.json()
+    assert isinstance(data, list)
+    assert len(data) == 1
+    item = data[0]
+    assert item["uuid"] == "uuid-a"
+    assert "tcg_price" in item
+    assert "ck_price" in item
+    assert "price_spread" in item
+    assert "spread_pct" in item
 
 
 def test_direct_payout_schedule():
@@ -91,17 +97,13 @@ def test_feature_sanitization_types_and_defaults():
     assert df["is_reserved"].dtype == int
 
 
-def test_backtest_endpoint_contract():
-    response = client.get("/api/v1/backtest?hurdle=8.0&sizing=kelly&filter_mode=cqr_veto")
-    assert response.status_code in [200, 503], response.text
-    if response.status_code == 200:
-        data = response.json()
-        assert "status" in data
-        if data["status"] == "empty":
-            assert "message" in data
-        else:
-            assert "params" in data
-            assert "summary" in data
-            assert "funnel" in data
-            assert "top_trades" in data
-            assert "worst_trades" in data
+def test_backtest_endpoint_contract(api_client):
+    response = api_client.get("/api/v1/backtest?hurdle=8.0&sizing=kelly&filter_mode=cqr_veto")
+    assert response.status_code == 200, response.text
+    data = response.json()
+    assert data["status"] == "success"
+    assert "params" in data
+    assert "summary" in data
+    assert "funnel" in data
+    assert "top_trades" in data
+    assert "worst_trades" in data

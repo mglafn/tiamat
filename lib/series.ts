@@ -1,4 +1,9 @@
-// lib/series.ts
+/**
+ * lib/series.ts
+ * -------------
+ * Historical series alignment and illustrative ±MAE forward cone projection (HQ-05 placeholder).
+ */
+
 import type { PredictionResponse, PriceHistoryPoint } from './types'
 
 export interface DriftPoint {
@@ -7,33 +12,41 @@ export interface DriftPoint {
   actual: number | null
   sma7: number | null
   forecast: number | null
-  upper: number | null
-  lower: number | null
-  upper1s: number | null
-  lower1s: number | null
+  /** Illustrative ±MAE * sqrt(k / 7) outer visual cone (not a calibrated interval). */
+  coneOuterHi: number | null
+  coneOuterLo: number | null
+  /** Illustrative ±0.5 MAE * sqrt(k / 7) inner visual cone (not a 1σ interval). */
+  coneInnerHi: number | null
+  coneInnerLo: number | null
   dailyReturnPct: number | null
 }
 
 export interface SeriesStats {
   realizedVol: number
   lastClose: number
-  driftVol: number
+  /** Unitless daily mean-return to daily-volatility ratio (mean / sigma). */
+  meanOverSigma: number
 }
 
 const FWD_DAYS = 7
+const ONE_DAY_MS = 24 * 60 * 60 * 1000
+const PRICE_FLOOR_USD = 0.01
 
-function formatDate(dateStr: string): string {
-  try {
-    const d = new Date(dateStr.includes('T') ? dateStr : `${dateStr}T12:00:00`)
-    return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit' })
-  } catch {
-    return dateStr
-  }
+function roundCents(value: number): number {
+  return Math.round(value * 100) / 100
 }
 
-function parseToMidnightMs(dateStr: string): number {
-  const d = new Date(dateStr.includes('T') ? dateStr : `${dateStr}T12:00:00`)
-  return d.getTime()
+function parseLocalNoon(dateStr: string): Date {
+  return new Date(dateStr.includes('T') ? dateStr : `${dateStr}T12:00:00`)
+}
+
+function shortDate(d: Date): string {
+  return d.toLocaleDateString('en-US', { month: 'short', day: '2-digit' })
+}
+
+function formatDate(dateStr: string): string {
+  const d = parseLocalNoon(dateStr)
+  return Number.isNaN(d.getTime()) ? dateStr : shortDate(d)
 }
 
 export function buildTimeSeries(
@@ -46,31 +59,27 @@ export function buildTimeSeries(
       stats: {
         realizedVol: 0,
         lastClose: 0,
-        driftVol: 0,
+        meanOverSigma: 0,
       },
     }
   }
 
-  const n = history.length
-  const lastHistoricalPoint = history[n - 1]
-  const anchorTime = parseToMidnightMs(lastHistoricalPoint.price_date)
+  const lastHistoricalPoint = history[history.length - 1]
+  const anchorTime = parseLocalNoon(lastHistoricalPoint.price_date).getTime()
   const currentPrice = forecast?.current_price ?? lastHistoricalPoint.price
-  const ONE_DAY_MS = 24 * 60 * 60 * 1000
 
-  const prices: number[] = history.map((h: PriceHistoryPoint) => h.price)
-  const returns: number[] = prices.map((p: number, i: number) => (i === 0 ? 0 : (p - prices[i - 1]) / prices[i - 1]))
-  const meanRet = returns.reduce((a: number, b: number) => a + b, 0) / returns.length
-  const varRet = returns.reduce((a: number, b: number) => a + (b - meanRet) ** 2, 0) / returns.length
+  const prices = history.map((h) => h.price)
+  const returns = prices.map((p, i) => (i === 0 ? 0 : (p - prices[i - 1]) / prices[i - 1]))
+  const meanRet = returns.reduce((a, b) => a + b, 0) / returns.length
+  const varRet = returns.reduce((a, b) => a + (b - meanRet) ** 2, 0) / returns.length
   const dailyVol = Math.sqrt(varRet)
   const realizedVol = dailyVol * Math.sqrt(252) * 100
-  const driftVol = dailyVol > 0 ? meanRet / dailyVol : 0
+  const meanOverSigma = dailyVol > 0 ? meanRet / dailyVol : 0
 
-  // 1. Map historical observations
-  const points: DriftPoint[] = history.map((pt: PriceHistoryPoint, i: number) => {
-    const pointTime = parseToMidnightMs(pt.price_date)
+  const points: DriftPoint[] = history.map((pt, i) => {
+    const pointTime = parseLocalNoon(pt.price_date).getTime()
     const day = Math.round((pointTime - anchorTime) / ONE_DAY_MS)
     const isAnchor = day === 0
-    const dRet = pt.daily_return_pct ?? (returns[i] * 100)
 
     return {
       day,
@@ -78,24 +87,19 @@ export function buildTimeSeries(
       actual: pt.price,
       sma7: pt.sma_7 ?? null,
       forecast: isAnchor ? currentPrice : null,
-      upper: isAnchor ? currentPrice : null,
-      lower: isAnchor ? currentPrice : null,
-      upper1s: isAnchor ? currentPrice : null,
-      lower1s: isAnchor ? currentPrice : null,
-      dailyReturnPct: dRet,
+      coneOuterHi: isAnchor ? currentPrice : null,
+      coneOuterLo: isAnchor ? currentPrice : null,
+      coneInnerHi: isAnchor ? currentPrice : null,
+      coneInnerLo: isAnchor ? currentPrice : null,
+      dailyReturnPct: pt.daily_return_pct ?? returns[i] * 100,
     }
   })
 
-  // 2. Forward forecast trajectory with ±MAE cone
+  // Forward trajectory with illustrative ±MAE * sqrt(k / 7) visual cone (not a CQR interval)
   if (forecast && forecast.predicted_7d_price != null) {
     const target = forecast.predicted_7d_price
-    const mae = Math.max(0.01, forecast.model_mae)
-
-    const anchorDate = new Date(
-      lastHistoricalPoint.price_date.includes('T')
-        ? lastHistoricalPoint.price_date
-        : `${lastHistoricalPoint.price_date}T12:00:00`
-    )
+    const mae = Math.max(PRICE_FLOOR_USD, forecast.model_mae)
+    const anchorDate = parseLocalNoon(lastHistoricalPoint.price_date)
 
     for (let k = 1; k <= FWD_DAYS; k++) {
       const fwdDate = new Date(anchorDate)
@@ -103,19 +107,19 @@ export function buildTimeSeries(
 
       const t = k / FWD_DAYS
       const interpolatedPrice = currentPrice + (target - currentPrice) * t
-      const bandOuter = mae * Math.sqrt(k / FWD_DAYS)
-      const bandInner = (mae * 0.5) * Math.sqrt(k / FWD_DAYS)
+      const bandOuter = mae * Math.sqrt(t)
+      const bandInner = mae * 0.5 * Math.sqrt(t)
 
       points.push({
         day: k,
-        date: fwdDate.toLocaleDateString('en-US', { month: 'short', day: '2-digit' }),
+        date: shortDate(fwdDate),
         actual: null,
         sma7: null,
-        forecast: Math.round(interpolatedPrice * 100) / 100,
-        upper: Math.round((interpolatedPrice + bandOuter) * 100) / 100,
-        lower: Math.max(0.01, Math.round((interpolatedPrice - bandOuter) * 100) / 100),
-        upper1s: Math.round((interpolatedPrice + bandInner) * 100) / 100,
-        lower1s: Math.max(0.01, Math.round((interpolatedPrice - bandInner) * 100) / 100),
+        forecast: roundCents(interpolatedPrice),
+        coneOuterHi: roundCents(interpolatedPrice + bandOuter),
+        coneOuterLo: Math.max(PRICE_FLOOR_USD, roundCents(interpolatedPrice - bandOuter)),
+        coneInnerHi: roundCents(interpolatedPrice + bandInner),
+        coneInnerLo: Math.max(PRICE_FLOOR_USD, roundCents(interpolatedPrice - bandInner)),
         dailyReturnPct: null,
       })
     }
@@ -126,7 +130,7 @@ export function buildTimeSeries(
     stats: {
       realizedVol,
       lastClose: currentPrice,
-      driftVol,
+      meanOverSigma,
     },
   }
 }

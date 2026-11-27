@@ -1,14 +1,13 @@
 "use client"
 
-import { useHealth } from "@/lib/hooks"
-import { Cpu, Database, Loader2, TerminalSquare } from "lucide-react"
+import { useEngineStatus } from '@/lib/hooks'
+import { Cpu, Database, Loader2, TerminalSquare } from 'lucide-react'
 
 export function QueryConsole() {
-  const { data: health, isLoading } = useHealth()
+  const { isLoading, dbConnected: rawDb, modelLoaded: rawModel, isOffline } = useEngineStatus()
 
-  const dbConnected = health?.db_connected ?? false
-  const modelReady = health?.model_loaded ?? false
-  const isMock = health?.source === "mock" || !health
+  const dbConnected = rawDb ?? false
+  const modelReady = rawModel ?? false
 
   return (
     <footer className="flex h-8 items-center gap-3 overflow-hidden border-t border-border-strong bg-surface px-3 font-mono text-[10px]">
@@ -53,20 +52,18 @@ export function QueryConsole() {
             <Loader2 className="h-2.5 w-2.5 animate-spin text-accent" />
             Polling engine diagnostics...
           </span>
-        ) : isMock ? (
+        ) : isOffline ? (
           <span className="text-warn">
-            Backend unreachable — Start FastAPI on :8000 (no offline mock fixtures mounted)
+            Backend unreachable — Start FastAPI on :8000
           </span>
         ) : (
-          <span className="text-foreground/90">
-            DuckDB Storage Engine Active
-          </span>
+          <span className="text-foreground/90">DuckDB Storage Engine Active</span>
         )}
       </div>
 
       {/* Hardware-Style Environment Pill */}
       <div className="flex shrink-0 items-center gap-2">
-        {isMock ? (
+        {isOffline ? (
           <span className="inline-flex items-center gap-1.5 rounded-[2px] border border-warn/40 bg-warn/10 px-2 py-0.5 text-[9px] font-semibold tracking-wider text-warn">
             <span className="h-1.5 w-1.5 rounded-full led-warn" />
             API OFFLINE

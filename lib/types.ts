@@ -29,8 +29,8 @@ export interface PriceHistoryPoint {
 
 export interface ArbitrageOpportunity {
   uuid: string
-  name?: string
-  set_code?: string
+  name: string
+  set_code: string
   collector_number?: string | null
   price_date: string
   finish: string
@@ -48,18 +48,19 @@ export interface PredictionResponse {
   predicted_7d_price: number
   predicted_gain_pct: number
   model_mae: number
-  move_prob?: number
-  cqr_lpb?: number
-  price_decay_velocity_3d?: number
-  amihud_illiquidity_30d?: number
+  move_prob: number
+  cqr_lpb: number
+  price_decay_velocity_3d: number
+  amihud_illiquidity_30d: number
+  // Never populated by server; scheduled for removal in K-3
   directional_accuracy_pct?: number | null
-  expected_net_payout?: number | null
-  net_expected_roi_pct?: number | null
-  is_dead_zone_clamped?: boolean | null
-  kappa_risk?: number | null
-  allocated_kelly_units?: number
-  is_defensive_vetoed?: boolean
-  veto_reasons?: string[]
+  expected_net_payout: number
+  net_expected_roi_pct: number
+  is_dead_zone_clamped: boolean
+  kappa_risk: number
+  allocated_kelly_units: number
+  is_defensive_vetoed: boolean
+  veto_reasons: string[]
 }
 
 export interface CardMarketSummary {
@@ -75,7 +76,9 @@ export interface CardMarketSummary {
   ceiling_price?: number | null
   primary_vendor?: string | null
   primary_finish?: string | null
+  // Never populated by server; scheduled for removal in K-3
   predicted_7d_price?: number | null
+  // Never populated by server; scheduled for removal in K-3
   predicted_gain_pct?: number | null
 }
 
@@ -89,3 +92,11 @@ export interface CardSearchResult {
   avg_price: number
   vendor_count: number
 }
+
+export type PairKey = `${string}:${string}`
+
+export function pairKey(row: { uuid: string; finish: string }): PairKey {
+  return `${row.uuid}:${row.finish}`
+}
+
+export type TerminalMode = 'NORMAL' | 'BATCH' | 'SEARCH'

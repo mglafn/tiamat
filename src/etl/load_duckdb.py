@@ -1,33 +1,37 @@
 import sys
-import time
 from pathlib import Path
 from typing import Generator, Iterator, Tuple
+
 import duckdb
 import pandas as pd
 
-from src.cli.console import (
-    HAS_RICH,
-    Panel,
-    Table,
-    box,
-    console,
-    print_banner,
-    print_msg,
+from src.cli.console import print_banner, print_msg, render_summary_table, timed
+from src.config import (
+    ALL_PRICES_JSON_PATH,
+    ALL_PRICES_XZ_PATH,
+    CARDS_CSV_PATH,
+    DB_PATH,
+    FEE_CONFIG,
+    HAMPEL_CONFIG,
+    ensure_data_dirs,
+    resolve_raw_prices_path,
 )
-from src.config import ALL_PRICES_JSON_PATH, ALL_PRICES_XZ_PATH, CARDS_CSV_PATH, DB_PATH
+from src.etl.db import BUILD_DB_CONFIG, write_connection
 from src.etl.extract_prices import stream_mtg_prices
-from src.etl.schema import PRICE_ENUM_DDL
+from src.etl.schema import (
+    FINISHES,
+    LIST_TYPES,
+    NO_SET_CODE,
+    NON_USD_VENDORS,
+    PRICE_ENUM_DDL,
+    PRICE_FORMATS,
+    PRICE_VENDORS,
+)
 
-SUPPORTED_FORMATS = {"paper", "mtgo"}
-SUPPORTED_VENDORS = {
-    "tcgplayer",
-    "cardkingdom",
-    "cardmarket",
-    "cardsphere",
-    "starcitygames",
-    "cardhoarder",
-    "manapool",
-}
+SUPPORTED_FORMATS = frozenset(PRICE_FORMATS)
+SUPPORTED_VENDORS = frozenset(PRICE_VENDORS)
+EXCLUDED_NON_USD_VENDORS = frozenset(NON_USD_VENDORS)
+SERIES_KEY_SQL = "uuid, format, vendor, list_type, finish"
 
 
 PRICE_BATCH_COLS = [
@@ -54,7 +58,9 @@ def _iter_valid_price_rows(raw_file_path: Path) -> Iterator[PriceRow]:
                 if vendor not in SUPPORTED_VENDORS or not isinstance(vendor_data, dict):
                     continue
                 currency = vendor_data.get("currency", "USD")
-                if vendor == "cardmarket" or (currency is not None and currency != "USD"):
+                if vendor in EXCLUDED_NON_USD_VENDORS or (
+                    currency is not None and currency != "USD"
+                ):
                     continue
                 yield from _iter_vendor_rows(str(uuid), str(card_format), str(vendor), vendor_data)
 
@@ -62,11 +68,11 @@ def _iter_valid_price_rows(raw_file_path: Path) -> Iterator[PriceRow]:
 def _iter_vendor_rows(
     uuid: str, card_format: str, vendor: str, vendor_data: dict
 ) -> Iterator[PriceRow]:
-    for list_type in ("retail", "buylist"):
+    for list_type in LIST_TYPES:
         list_data = vendor_data.get(list_type)
         if not isinstance(list_data, dict):
             continue
-        for finish in ("normal", "foil", "etched"):
+        for finish in FINISHES:
             date_prices = list_data.get(finish)
             if not isinstance(date_prices, dict):
                 continue
@@ -101,12 +107,9 @@ def parse_and_batch_records(
         yield pd.DataFrame(records_batch, columns=PRICE_BATCH_COLS)
 
 
-def load_dimension_cards(conn: duckdb.DuckDBPyConnection, cards_csv_path: Path):
+def load_dimension_cards(conn: duckdb.DuckDBPyConnection, cards_csv_path: Path) -> None:
     posix_path = cards_csv_path.as_posix()
-    print_msg(
-        f"[bold cyan]→ Ingesting dimension catalog:[/bold cyan] [dim]{posix_path}[/dim]",
-        f"Ingesting enriched dimension catalog from {posix_path}...",
-    )
+    print_msg(f"[bold cyan]→ Ingesting dimension catalog:[/bold cyan] [dim]{posix_path}[/dim]")
 
     conn.execute("DROP TABLE IF EXISTS dim_cards")
     conn.execute(f"""
@@ -114,7 +117,7 @@ def load_dimension_cards(conn: duckdb.DuckDBPyConnection, cards_csv_path: Path):
         SELECT
             uuid,
             name,
-            COALESCE(setCode, 'OTC') AS set_code,
+            COALESCE(setCode, '{NO_SET_CODE}') AS set_code,
             number AS collector_number,
             rarity,
             TRY_CAST(edhrecRank AS INTEGER) AS edhrec_rank,
@@ -130,8 +133,8 @@ def load_dimension_cards(conn: duckdb.DuckDBPyConnection, cards_csv_path: Path):
 
     count = conn.execute("SELECT COUNT(*) FROM dim_cards").fetchone()[0]
     print_msg(
-        f"  [bold green]✓ Table `dim_cards` created:[/bold green] [bold white]{count:,}[/bold white] distinct cards\n",
-        f"Dimension table 'dim_cards' loaded with {count:,} cards.\n",
+        f"  [bold green]✓ Table `dim_cards` created:[/bold green] "
+        f"[bold white]{count:,}[/bold white] distinct cards\n"
     )
 
 
@@ -149,10 +152,7 @@ def _stage_raw_prices(conn: duckdb.DuckDBPyConnection, raw_feed_path: Path) -> i
             price FLOAT
         );
         """)
-    print_msg(
-        "[bold cyan]→ Ingesting raw JSON price records into temporary staging...[/bold cyan]",
-        "Beginning DuckDB fact table staging...",
-    )
+    print_msg("[bold cyan]→ Ingesting raw JSON price records into temporary staging...[/bold cyan]")
 
     total_rows = 0
     for batch_idx, df_batch in enumerate(parse_and_batch_records(raw_feed_path), start=1):
@@ -172,120 +172,119 @@ def _stage_raw_prices(conn: duckdb.DuckDBPyConnection, raw_feed_path: Path) -> i
         conn.unregister("df_batch_view")
         total_rows += len(df_batch)
         print_msg(
-            f"  [dim]Batch {batch_idx:03d} -> Ingested {len(df_batch):,} rows | Staged Total: {total_rows:,}[/dim]",
-            f"  -> Ingested batch {batch_idx:03d}... Staged Total: {total_rows:,}",
+            f"  [dim]Batch {batch_idx:03d} -> Ingested {len(df_batch):,} rows | "
+            f"Staged Total: {total_rows:,}[/dim]"
         )
     return total_rows
 
 
 def _apply_hampel_filter(conn: duckdb.DuckDBPyConnection) -> int:
-    print_msg(
-        "[bold cyan]→ Applying Robust Hampel MAD Filter for Anomaly Rejection...[/bold cyan]",
-        "Applying Robust Hampel MAD Filter for Anomaly Rejection...",
-    )
-    conn.execute("""
+    cfg = HAMPEL_CONFIG
+    direct_floor = FEE_CONFIG["DIRECT_FLOOR_USD"]
+    print_msg("[bold cyan]→ Applying Robust Hampel MAD Filter for Anomaly Rejection...[/bold cyan]")
+    conn.execute(f"""
         DROP TABLE IF EXISTS fact_prices;
         CREATE TABLE fact_prices AS
-        WITH RollingWindowStats AS (
+        WITH rolling_window_stats AS (
             SELECT
-                uuid, format, vendor, list_type, finish, price_date, price,
+                {SERIES_KEY_SQL}, price_date, price,
                 MEDIAN(price) OVER w AS rolling_median,
-                (QUANTILE_CONT(price, 0.75) OVER w - QUANTILE_CONT(price, 0.25) OVER w) AS rolling_iqr,
+                (
+                    QUANTILE_CONT(price, 0.75) OVER w - QUANTILE_CONT(price, 0.25) OVER w
+                ) AS rolling_iqr,
                 LEAD(price, 1) OVER (
-                    PARTITION BY uuid, format, vendor, list_type, finish
+                    PARTITION BY {SERIES_KEY_SQL}
                     ORDER BY price_date
                 ) AS next_price
             FROM raw_fact_prices
             WINDOW w AS (
-                PARTITION BY uuid, format, vendor, list_type, finish
+                PARTITION BY {SERIES_KEY_SQL}
                 ORDER BY price_date
-                RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND CURRENT ROW
+                RANGE BETWEEN INTERVAL {cfg['WINDOW_DAYS']} DAY PRECEDING AND CURRENT ROW
             )
         ),
-        AbsoluteDeviations AS (
+        absolute_deviations AS (
             SELECT *, ABS(price - rolling_median) AS abs_dev
-            FROM RollingWindowStats
+            FROM rolling_window_stats
         ),
-        MADStats AS (
+        mad_stats AS (
             SELECT *, MEDIAN(abs_dev) OVER w AS raw_mad
-            FROM AbsoluteDeviations
+            FROM absolute_deviations
             WINDOW w AS (
-                PARTITION BY uuid, format, vendor, list_type, finish
+                PARTITION BY {SERIES_KEY_SQL}
                 ORDER BY price_date
-                RANGE BETWEEN INTERVAL 7 DAY PRECEDING AND CURRENT ROW
+                RANGE BETWEEN INTERVAL {cfg['WINDOW_DAYS']} DAY PRECEDING AND CURRENT ROW
             )
         ),
-        CorrectedZScore AS (
+        scale_bounds AS (
             SELECT *,
-                -- PLACEHOLDER: 0.15 scale floor bounds downward glitch rejection pending spike-reversion policy
-                GREATEST(1.4826 * raw_mad, 0.7413 * rolling_iqr, 0.15 * rolling_median, 0.25) AS robust_scale
-            FROM MADStats
+                -- PLACEHOLDER (HQ-04): scale floor bounds downward glitch rejection
+                GREATEST(
+                    {cfg['MAD_TO_SIGMA']} * raw_mad,
+                    {cfg['IQR_TO_SIGMA']} * rolling_iqr,
+                    {cfg['MEDIAN_SCALE_FLOOR_PCT']} * rolling_median,
+                    {cfg['MIN_SCALE_USD']}
+                ) AS robust_scale
+            FROM mad_stats
         ),
-        FlaggedTicks AS (
+        flagged_ticks AS (
             SELECT
-                uuid, format, vendor, list_type, finish, price_date,
+                {SERIES_KEY_SQL}, price_date,
                 CASE
-                    WHEN format = 'paper' AND list_type = 'retail' AND price < 0.40 THEN NULL
-                    WHEN ((rolling_median - price) / robust_scale) > 3.5 THEN NULL
+                    -- Sub-floor retail tick (below Direct eligibility floor)
+                    WHEN format = 'paper' AND list_type = 'retail' AND price < {direct_floor}
+                        THEN NULL
+                    -- Downward Hampel MAD z-score outlier
+                    WHEN ((rolling_median - price) / robust_scale) > {cfg['DOWNWARD_Z_THRESHOLD']}
+                        THEN NULL
+                    -- Single-day spike-and-revert glitch
                     WHEN next_price IS NOT NULL
-                         AND price > (rolling_median * 4.0)
-                         AND next_price < (price * 0.40) THEN NULL
+                         AND price > (rolling_median * {cfg['SPIKE_MULT_THRESHOLD']})
+                         AND next_price < (price * {cfg['SPIKE_REVERT_RATIO']}) THEN NULL
                     ELSE price
                 END AS clean_price
-            FROM CorrectedZScore
+            FROM scale_bounds
         ),
-        ForwardFilled AS (
+        forward_filled AS (
             SELECT
-                uuid, format, vendor, list_type, finish, price_date,
+                {SERIES_KEY_SQL}, price_date,
                 LAST_VALUE(clean_price IGNORE NULLS) OVER (
-                    PARTITION BY uuid, format, vendor, list_type, finish
+                    PARTITION BY {SERIES_KEY_SQL}
                     ORDER BY price_date
                     ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
                 ) AS price
-            FROM FlaggedTicks
+            FROM flagged_ticks
         )
-        SELECT * FROM ForwardFilled WHERE price IS NOT NULL;
+        SELECT * FROM forward_filled WHERE price IS NOT NULL;
         """)
     conn.execute("DROP TABLE raw_fact_prices;")
     final_rows = conn.execute("SELECT COUNT(*) FROM fact_prices").fetchone()[0]
     print_msg(
-        f"  [bold green]✓ Fact prices clean & complete:[/bold green] [bold white]{final_rows:,}[/bold white] total observations\n",
-        f"Fact table complete! Total clean records loaded: {final_rows:,}\n",
+        f"  [bold green]✓ Fact prices clean & complete:[/bold green] "
+        f"[bold white]{final_rows:,}[/bold white] total observations\n"
     )
     return final_rows
 
 
-def main():
-    start_time = time.time()
-    raw_feed_path = ALL_PRICES_XZ_PATH if ALL_PRICES_XZ_PATH.exists() else ALL_PRICES_JSON_PATH
+def main() -> None:
+    ensure_data_dirs()
+    raw_feed_path = resolve_raw_prices_path(ALL_PRICES_XZ_PATH, ALL_PRICES_JSON_PATH)
     if not raw_feed_path.exists():
         print_msg(
-            f"[bold red]Error:[/bold red] Raw feed file not found at [yellow]{raw_feed_path}[/yellow].\n"
+            f"[bold red]Error:[/bold red] Raw feed file not found at "
+            f"[yellow]{raw_feed_path}[/yellow].\n"
             "Run [cyan]python -m src.etl.download_raw[/cyan] first.",
-            f"Error: Raw feed file not found at {raw_feed_path}. Run `python -m src.etl.download_raw` first.",
             err=True,
         )
         sys.exit(1)
 
     print_banner("DuckDB Columnar Ingestion Pipeline", f"Destination: {DB_PATH}")
 
-    conn = duckdb.connect(
-        str(DB_PATH),
-        config={
-            "max_memory": "2GB",
-            "threads": "4",
-            "preserve_insertion_order": "false",
-        },
-    )
-
-    try:
+    with timed() as elapsed, write_connection(DB_PATH, BUILD_DB_CONFIG) as conn:
         total_rows = _stage_raw_prices(conn, raw_feed_path)
         final_rows = _apply_hampel_filter(conn)
 
-        print_msg(
-            "[bold cyan]→ Building analytical indexes...[/bold cyan]",
-            "Building analytical indexes on fact_prices...",
-        )
+        print_msg("[bold cyan]→ Building analytical indexes...[/bold cyan]")
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_fact_prices_lookup ON fact_prices(uuid, finish);"
         )
@@ -295,49 +294,28 @@ def main():
             load_dimension_cards(conn, CARDS_CSV_PATH)
         else:
             print_msg(
-                f"[bold yellow]Warning:[/bold yellow] {CARDS_CSV_PATH} not found. Skipping dim_cards.",
-                f"Warning: {CARDS_CSV_PATH} not found. Skipping dim_cards creation.",
+                f"[bold yellow]Warning:[/bold yellow] {CARDS_CSV_PATH} not found. "
+                "Skipping dim_cards."
             )
 
-        elapsed = time.time() - start_time
-        if HAS_RICH:
-            summary = Table(
-                box=box.ROUNDED,
-                border_style="green",
-                show_header=True,
-                header_style="bold green",
-            )
-            summary.add_column("Pipeline Stage", style="bold white")
-            summary.add_column("Record Count", justify="right", style="cyan")
-            summary.add_column("Status / SLA", justify="right", style="bold green")
-            summary.add_row("Raw Price Ticks Staged", f"{total_rows:,}", "Ingested")
-            summary.add_row(
-                "Hampel MAD Sanitized Ticks",
-                f"{final_rows:,}",
-                f"-{total_rows - final_rows:,} anomalies removed",
-            )
-            summary.add_row(
-                "Total Ingestion Elapsed Time",
-                f"{elapsed:.2f}s",
-                "Sub-100s Target Cleared",
-            )
-            summary.add_row(
-                "Columnar Physical Layout",
-                "ENUM Dictionary Encoded",
-                "Zonemaps & Index Built",
-            )
-            console.print(
-                Panel(
-                    summary,
-                    title="[bold green]DuckDB Ingestion Pipeline Complete[/bold green]",
-                    box=box.ROUNDED,
-                )
-            )
-
-    finally:
-        conn.close()
-        if not HAS_RICH:
-            print("DuckDB connection closed successfully.")
+        render_summary_table(
+            "[bold green]DuckDB Ingestion Pipeline Complete[/bold green]",
+            columns=[
+                ("Pipeline Stage", {"style": "bold white"}),
+                ("Record Count", {"justify": "right", "style": "cyan"}),
+                ("Status / SLA", {"justify": "right", "style": "bold green"}),
+            ],
+            rows=[
+                ("Raw Price Ticks Staged", f"{total_rows:,}", "Ingested"),
+                (
+                    "Hampel MAD Sanitized Ticks",
+                    f"{final_rows:,}",
+                    f"-{total_rows - final_rows:,} anomalies removed",
+                ),
+                ("Total Ingestion Elapsed Time", f"{elapsed():.2f}s", "Sub-100s Target Cleared"),
+                ("Columnar Physical Layout", "ENUM Dictionary Encoded", "Zonemaps & Index Built"),
+            ],
+        )
 
 
 if __name__ == "__main__":

@@ -4,8 +4,11 @@ src/api/schemas.py
 Pydantic response schemas for the Tiamat FastAPI microservice.
 """
 
-from typing import List, Optional
-from pydantic import BaseModel
+from typing import Annotated, List, Literal, Optional, Union
+
+from pydantic import BaseModel, Field
+
+from src.etl.schema import NO_SET_CODE, UNKNOWN_CARD_NAME
 
 
 class HealthCheck(BaseModel):
@@ -39,8 +42,8 @@ class PriceHistoryPoint(BaseModel):
 
 class ArbitrageOpportunity(BaseModel):
     uuid: str
-    name: Optional[str] = "Unknown Asset"
-    set_code: Optional[str] = "OTC"
+    name: str = UNKNOWN_CARD_NAME
+    set_code: str = NO_SET_CODE
     collector_number: Optional[str] = None
     price_date: str
     finish: str
@@ -63,10 +66,10 @@ class PredictionResponse(BaseModel):
     price_decay_velocity_3d: float
     amihud_illiquidity_30d: float
     directional_accuracy_pct: Optional[float] = None
-    expected_net_payout: Optional[float] = None
-    net_expected_roi_pct: Optional[float] = None
-    is_dead_zone_clamped: Optional[bool] = None
-    kappa_risk: Optional[float] = None
+    expected_net_payout: float
+    net_expected_roi_pct: float
+    is_dead_zone_clamped: bool
+    kappa_risk: float
     allocated_kelly_units: int = 1
     is_defensive_vetoed: bool = False
     veto_reasons: List[str] = []
@@ -74,8 +77,8 @@ class PredictionResponse(BaseModel):
 
 class CardMarketSummary(BaseModel):
     uuid: str
-    name: str = "Unknown Asset"
-    set_code: str = "OTC"
+    name: str = UNKNOWN_CARD_NAME
+    set_code: str = NO_SET_CODE
     collector_number: Optional[str] = None
     edhrec_rank: Optional[int] = None
     latest_price_date: Optional[str] = None
@@ -98,3 +101,66 @@ class CardSearchResult(BaseModel):
     floor_price: float
     avg_price: float
     vendor_count: int
+
+
+class BacktestParamsSchema(BaseModel):
+    min_net_roi_pct: float
+    tau: float
+    filter_mode: str
+    sizing: str
+    top_daily: int
+    is_pro: bool
+
+
+class BacktestSummarySchema(BaseModel):
+    total_trades: int
+    win_trades: int
+    loss_trades: int
+    win_rate: float
+    total_capital: float
+    total_net_profit: float
+    portfolio_roi: float
+    test_universe_count: int
+    test_start_date: str
+    test_end_date: str
+
+
+class BacktestAblationSchema(BaseModel):
+    naive_trades: int
+    naive_profit: float
+
+
+class BacktestTradeRecord(BaseModel):
+    uuid: str
+    name: str
+    set_code: str
+    finish: str
+    price_date: str
+    current_price: float
+    basis: float
+    realized_exit_payout: float
+    actual_future_price: float
+    allocated_units: int
+    total_profit: float
+    net_roi_pct: float
+    is_win: bool
+
+
+class BacktestEmptyResponse(BaseModel):
+    status: Literal["empty"]
+    message: str
+
+
+class BacktestSuccessResponse(BaseModel):
+    status: Literal["success"]
+    params: BacktestParamsSchema
+    funnel: dict[str, int]
+    summary: BacktestSummarySchema
+    ablation: BacktestAblationSchema
+    top_trades: List[BacktestTradeRecord]
+    worst_trades: List[BacktestTradeRecord]
+
+
+BacktestResponse = Annotated[
+    Union[BacktestSuccessResponse, BacktestEmptyResponse], Field(discriminator="status")
+]

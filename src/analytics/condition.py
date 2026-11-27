@@ -4,10 +4,12 @@ src/analytics/condition.py
 Condition risk haircut and intake grading deduction rules.
 """
 
-from typing import Protocol, Union
+from typing import Protocol
+
 import pandas as pd
 
-NumericOrSeries = Union[float, pd.Series]
+from src.analytics.types import NumericOrSeries
+from src.config import CONDITION_CONFIG
 
 
 class ConditionPolicy(Protocol):
@@ -24,7 +26,7 @@ class ConditionPolicy(Protocol):
 class FlatConditionPolicy:
     """PLACEHOLDER (HQ-03): Uniform scalar haircut pending venue grading matrix."""
 
-    def __init__(self, kappa: float = 0.985):
+    def __init__(self, kappa: float = CONDITION_CONFIG["DIRECT_KAPPA"]):
         self.kappa = kappa
 
     def evaluate(
@@ -42,15 +44,13 @@ class FlatConditionPolicy:
 DEFAULT_CONDITION_POLICY = FlatConditionPolicy()
 
 
+# Legacy wrapper retained for test_api.py compatibility pending HQ-03
 def evaluate_condition_haircut(
     prices: NumericOrSeries,
     target_venue: str = "cardkingdom",
     declared_grade: str = "NM",
 ) -> NumericOrSeries:
-    """
-    Evaluates condition risk haircut factor kappa in [0.0, 1.0].
-    PLACEHOLDER: Uniform 0.985 scalar pending venue-specific grading matrix decision.
-    """
+    """Evaluates condition risk haircut factor kappa in [0.0, 1.0]."""
     return DEFAULT_CONDITION_POLICY.evaluate(
         prices, target_venue=target_venue, declared_grade=declared_grade
     )

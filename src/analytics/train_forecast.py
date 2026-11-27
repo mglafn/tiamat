@@ -6,39 +6,99 @@ Simultaneously estimates 10th, 50th, and 90th conditional quantiles with
 Isotonic F2.0 calibration for the Buyer Radar, configured via src.config.
 """
 
-import time
+from dataclasses import dataclass
 from pathlib import Path
-import duckdb
+
+import joblib
 import numpy as np
 import pandas as pd
-import joblib
 import xgboost as xgb
-from sklearn.metrics import mean_absolute_error, precision_recall_curve
 from sklearn.isotonic import IsotonicRegression
+from sklearn.metrics import mean_absolute_error, precision_recall_curve
 
+from src.analytics.inference import ForecastBundle, fill_feature_defaults, predict_quantiles
+from src.analytics.queries import load_training_dataset_frame
 from src.cli.console import (
-    HAS_RICH,
-    Panel,
-    Table,
-    box,
-    console,
     print_banner,
     print_msg,
+    render_summary_table,
     status,
     step_progress,
+    timed,
 )
-from src.config import DB_PATH, MODEL_PATH, MODEL_CONFIG, FEATURE_COLS
+from src.config import (
+    DB_PATH,
+    FEATURE_COLS,
+    MODEL_CONFIG,
+    MODEL_PATH,
+    TRAINING_CONFIG,
+    ensure_data_dirs,
+)
 
 
-def print_header(db_path: Path, model_output_path: Path):
+@dataclass(frozen=True)
+class TemporalSplit:
+    X_train: pd.DataFrame
+    y_train: pd.Series
+    X_val: pd.DataFrame
+    y_val: pd.Series
+    X_test: pd.DataFrame
+    y_test: pd.Series
+    test_start_date: pd.Timestamp
+
+
+def print_header(db_path: Path, model_output_path: Path) -> None:
     print_banner(
         "Multi-Quantile Forecasting Engine",
         "Dual-Persona Topology • Multi-Output Quantiles (q10/q50/q90) • Config-Driven",
         [
             f"[dim cyan]Database: {db_path.name}[/dim cyan]",
-            f"[dim yellow]Artifact: {model_output_path.name}[/dim yellow]  [bold green][Ready][/bold green]",
+            f"[dim yellow]Artifact: {model_output_path.name}[/dim yellow]  "
+            "[bold green][Ready][/bold green]",
         ],
     )
+
+
+def split_by_time(df: pd.DataFrame, embargo_days: int) -> TemporalSplit:
+    train_cfg = TRAINING_CONFIG
+    df = df.copy()
+    df["price_date"] = pd.to_datetime(df["price_date"])
+    df = df.sort_values("price_date").reset_index(drop=True)
+
+    total_days = (df["price_date"].max() - df["price_date"].min()).days
+    min_split_days = train_cfg["MIN_SPLIT_DAYS"]
+    test_days = max(min_split_days, int(total_days * train_cfg["TEST_SPLIT_FRAC"]))
+    val_days = max(min_split_days, int(total_days * train_cfg["VAL_SPLIT_FRAC"]))
+    embargo_delta = pd.Timedelta(days=embargo_days)
+
+    test_start_date = df["price_date"].max() - pd.Timedelta(days=test_days)
+    val_end_date = test_start_date - embargo_delta
+    val_start_date = val_end_date - pd.Timedelta(days=val_days)
+    train_cutoff_date = val_start_date - embargo_delta
+
+    X = fill_feature_defaults(df, FEATURE_COLS)
+    y = df[train_cfg["TARGET_COL"]]
+
+    train_mask = df["price_date"] <= train_cutoff_date
+    val_mask = (df["price_date"] >= val_start_date) & (df["price_date"] <= val_end_date)
+    test_mask = df["price_date"] >= test_start_date
+
+    split = TemporalSplit(
+        X_train=X.loc[train_mask],
+        y_train=y.loc[train_mask],
+        X_val=X.loc[val_mask],
+        y_val=y.loc[val_mask],
+        X_test=X.loc[test_mask],
+        y_test=y.loc[test_mask],
+        test_start_date=test_start_date,
+    )
+    if len(split.X_train) == 0 or len(split.X_val) == 0 or len(split.X_test) == 0:
+        raise ValueError(
+            f"Insufficient temporal span ({total_days}d) for 2x{embargo_days}d embargoes "
+            f"(Train={len(split.X_train)}, Val={len(split.X_val)}, Test={len(split.X_test)}). "
+            "Run training on the unpruned DuckDB before prune_db.py."
+        )
+    return split
 
 
 def _fit_quantile_regressor(
@@ -51,221 +111,180 @@ def _fit_quantile_regressor(
     model = xgb.XGBRegressor(
         objective="reg:quantileerror",
         quantile_alpha=quantile,
-        n_estimators=250,
-        learning_rate=0.04,
-        max_depth=5,
-        subsample=0.85,
-        colsample_bytree=0.80,
-        tree_method="hist",
-        random_state=42,
-        n_jobs=4,
+        **TRAINING_CONFIG["XGB_PARAMS"],
     )
     model.fit(X_train, y_train, eval_set=[(X_val, y_val)], verbose=False)
     return model
 
 
-def train_dual_persona_engine(db_path: Path = DB_PATH, model_output_path: Path = MODEL_PATH):
-    start_time = time.time()
+def best_fbeta_threshold(
+    y_true: pd.Series | np.ndarray,
+    probs: np.ndarray,
+    beta: float,
+    *,
+    clamp: tuple[float, float] = (
+        TRAINING_CONFIG["TAU_CLAMP_MIN"],
+        TRAINING_CONFIG["TAU_CLAMP_MAX"],
+    ),
+    fallback: float = TRAINING_CONFIG["DEFAULT_TAU_FALLBACK"],
+) -> float:
+    precisions, recalls, thresholds = precision_recall_curve(y_true, probs)
+    if len(thresholds) == 0:
+        return fallback
+    beta_sq = beta**2
+    f_scores = (1.0 + beta_sq) * (precisions * recalls) / ((beta_sq * precisions) + recalls + 1e-8)
+    best_idx = int(np.argmax(f_scores))
+    raw_tau = float(thresholds[min(best_idx, len(thresholds) - 1)])
+    return max(clamp[0], min(clamp[1], raw_tau))
+
+
+def calibrate_buyer_radar(
+    q50_model: xgb.XGBRegressor,
+    q90_model: xgb.XGBRegressor,
+    X_val: pd.DataFrame,
+    y_val: pd.Series,
+    *,
+    spike_threshold_pct: float,
+    f_beta: float,
+) -> tuple[IsotonicRegression, float]:
+    val_preds_q50 = q50_model.predict(X_val)
+    val_preds_q90 = np.maximum(q90_model.predict(X_val), val_preds_q50)
+    y_val_binary = (y_val >= spike_threshold_pct).astype(int)
+
+    calibrator = IsotonicRegression(out_of_bounds="clip")
+    calibrator.fit(val_preds_q90, y_val_binary)
+    calibrated_probs_val = calibrator.transform(val_preds_q90)
+    optimal_tau = best_fbeta_threshold(y_val_binary, calibrated_probs_val, beta=f_beta)
+    return calibrator, optimal_tau
+
+
+def train_dual_persona_engine(
+    db_path: Path = DB_PATH, model_output_path: Path = MODEL_PATH
+) -> None:
     print_header(db_path, model_output_path)
 
     if not db_path.exists():
         err_msg = f"Database not found at '{db_path}'. Run ETL first."
-        print_msg(f"[bold red]✖ Error:[/bold red] {err_msg}", f"Error: {err_msg}", err=True)
+        print_msg(f"[bold red]✖ Error:[/bold red] {err_msg}", err=True)
         raise FileNotFoundError(err_msg)
 
-    feature_select_sql = ", ".join([f"f.{col}" for col in FEATURE_COLS])
-    query = f"""
-        SELECT
-            t.price_date, t.current_price, t.target_return_7d_pct,
-            {feature_select_sql}
-        FROM fact_training_dataset t
-        JOIN fact_card_features f
-            ON t.uuid = f.uuid AND t.finish = f.finish AND t.price_date = f.price_date
-        WHERE t.target_return_7d_pct IS NOT NULL
-          AND t.current_price >= 1.00
-          AND t.target_return_7d_pct BETWEEN -60.0 AND 200.0
-    """
-    with status(
-        "[bold cyan]Loading training observations from DuckDB...",
-        "Loading training observations from DuckDB...",
-    ):
-        conn = duckdb.connect(str(db_path), read_only=True)
-        try:
-            df = conn.execute(query).fetchdf()
-        finally:
-            conn.close()
+    with timed() as elapsed:
+        with status("[bold cyan]Loading training observations from DuckDB..."):
+            df = load_training_dataset_frame(db_path)
 
-    df["price_date"] = pd.to_datetime(df["price_date"])
-    df = df.sort_values("price_date").reset_index(drop=True)
+        cfg = MODEL_CONFIG
+        split = split_by_time(df, cfg["EMBARGO_DAYS"])
 
-    df[FEATURE_COLS] = df[FEATURE_COLS].fillna(0.0)
-    target_col = "target_return_7d_pct"
-
-    cfg = MODEL_CONFIG
-
-    # Temporal Split with Purged Embargo Buffer
-    total_days = (df["price_date"].max() - df["price_date"].min()).days
-    test_days = max(7, int(total_days * 0.15))
-    val_days = max(7, int(total_days * 0.15))
-    embargo_delta = pd.Timedelta(days=cfg["EMBARGO_DAYS"])
-
-    test_start_date = df["price_date"].max() - pd.Timedelta(days=test_days)
-    val_end_date = test_start_date - embargo_delta
-    val_start_date = val_end_date - pd.Timedelta(days=val_days)
-    train_cutoff_date = val_start_date - embargo_delta
-
-    X = df[FEATURE_COLS]
-    y = df[target_col]
-
-    train_mask = df["price_date"] <= train_cutoff_date
-    val_mask = (df["price_date"] >= val_start_date) & (df["price_date"] <= val_end_date)
-    test_mask = df["price_date"] >= test_start_date
-
-    X_train, y_train = X.loc[train_mask], y.loc[train_mask]
-    X_val, y_val = X.loc[val_mask], y.loc[val_mask]
-    X_test, y_test = X.loc[test_mask], y.loc[test_mask]
-
-    if len(X_train) == 0 or len(X_val) == 0 or len(X_test) == 0:
-        raise ValueError(
-            f"Insufficient temporal span ({total_days}d) for 2x{cfg['EMBARGO_DAYS']}d embargoes "
-            f"(Train={len(X_train)}, Val={len(X_val)}, Test={len(X_test)}). "
-            "Run training on the unpruned DuckDB before prune_db.py."
+        print_msg(
+            f"[bold white]Partition Breakdown:[/bold white] "
+            f"Train: [cyan]{len(split.X_train):,}[/cyan] | "
+            f"Val: [yellow]{len(split.X_val):,}[/yellow] | "
+            f"Test: [green]{len(split.X_test):,}[/green] "
+            f"({cfg['EMBARGO_DAYS']}D Embargo Protected)\n"
         )
 
-    print_msg(
-        f"[bold white]Partition Breakdown:[/bold white] Train: [cyan]{len(X_train):,}[/cyan] | "
-        f"Val: [yellow]{len(X_val):,}[/yellow] | Test: [green]{len(X_test):,}[/green] "
-        f"({cfg['EMBARGO_DAYS']}D Embargo Protected)\n",
-        f"Partition Breakdown: Train={len(X_train):,} | Val={len(X_val):,} | Test={len(X_test):,}",
-    )
+        quantile_models: dict[float, xgb.XGBRegressor] = {}
+        total_steps = len(cfg["QUANTILES"]) + 2
+        with step_progress("[cyan]Training Quantile Models...", total=total_steps) as task:
+            for quantile in cfg["QUANTILES"]:
+                task.update(f"[bold cyan]Training Quantile Regressor q={quantile:.2f}...")
+                quantile_models[quantile] = _fit_quantile_regressor(
+                    quantile, split.X_train, split.y_train, split.X_val, split.y_val
+                )
+                task.advance()
 
-    quantile_models = {}
-    total_steps = len(cfg["QUANTILES"]) + 2
-    with step_progress("[cyan]Training Quantile Models...", total=total_steps) as task:
-        for q in cfg["QUANTILES"]:
-            task.update(f"[bold cyan]Training Quantile Regressor q={q:.2f}...")
-            quantile_models[q] = _fit_quantile_regressor(q, X_train, y_train, X_val, y_val)
+            task.update(
+                "[bold cyan]Calibrating Buyer Radar "
+                f"(q_0.90 -> P(Spike >= {cfg['SPIKE_THRESHOLD_PCT']}%))..."
+            )
+            calibrator, optimal_tau_buyer = calibrate_buyer_radar(
+                quantile_models[0.50],
+                quantile_models[0.90],
+                split.X_val,
+                split.y_val,
+                spike_threshold_pct=cfg["SPIKE_THRESHOLD_PCT"],
+                f_beta=cfg["F_BETA_RECALL_WEIGHT"],
+            )
             task.advance()
 
-        task.update(
-            f"[bold cyan]Calibrating Buyer Radar (q_0.90 -> P(Spike >= {cfg['SPIKE_THRESHOLD_PCT']}%))..."
-        )
-        val_preds_q50 = quantile_models[0.50].predict(X_val)
-        val_preds_q90 = np.maximum(quantile_models[0.90].predict(X_val), val_preds_q50)
-        y_val_binary = (y_val >= cfg["SPIKE_THRESHOLD_PCT"]).astype(int)
-
-        isotonic_calibrator = IsotonicRegression(out_of_bounds="clip")
-        isotonic_calibrator.fit(val_preds_q90, y_val_binary)
-        calibrated_probs_val = isotonic_calibrator.transform(val_preds_q90)
-        task.advance()
-
-        task.update(
-            f"[bold cyan]Optimizing Threshold (F-beta={cfg['F_BETA_RECALL_WEIGHT']:.1f})..."
-        )
-        precisions, recalls, thresholds = precision_recall_curve(y_val_binary, calibrated_probs_val)
-        beta_sq = cfg["F_BETA_RECALL_WEIGHT"] ** 2
-        f_scores = [
-            (1 + beta_sq) * (p * r) / ((beta_sq * p) + r + 1e-8)
-            for p, r in zip(precisions, recalls)
-        ]
-        best_idx = np.argmax(f_scores)
-        optimal_tau_buyer = (
-            float(thresholds[min(best_idx, len(thresholds) - 1)]) if len(thresholds) > 0 else 0.40
-        )
-        optimal_tau_buyer = max(0.20, min(0.75, optimal_tau_buyer))
-        task.advance()
-
-    # Out-of-sample evaluation on Holdout Test Set
-    test_q10 = quantile_models[0.10].predict(X_test)
-    test_q50 = quantile_models[0.50].predict(X_test)
-    test_q90 = quantile_models[0.90].predict(X_test)
-
-    # Monotonic Bound Enforcement: Eliminate Quantile Crossing
-    test_q10 = np.minimum(test_q10, test_q50)
-    test_q90 = np.maximum(test_q90, test_q50)
-
-    test_q50_mae = mean_absolute_error(y_test, test_q50)
-    test_calibrated_probs = isotonic_calibrator.transform(test_q90)
-
-    flipper_signals = (test_q10 >= cfg["Q10_FLOOR_PCT"]) & (
-        test_q50 >= cfg["FLIPPER_FEE_HURDLE_PCT"]
-    )
-    buyer_radar_signals = test_calibrated_probs >= optimal_tau_buyer
-
-    y_test_spikes = (y_test >= cfg["SPIKE_THRESHOLD_PCT"]).astype(int)
-    buyer_recall = (
-        float(y_test_spikes[buyer_radar_signals].sum() / max(1, y_test_spikes.sum())) * 100.0
-    )
-
-    if HAS_RICH:
-        perf_table = Table(
-            title="[bold white]DUAL-PERSONA MODEL EVALUATION DIAGNOSTICS[/bold white]",
-            box=box.ROUNDED,
-            header_style="bold magenta",
-            border_style="bright_black",
-            expand=True,
-        )
-        perf_table.add_column("Diagnostic Dimension", style="bold white")
-        perf_table.add_column("Holdout Test Metric", justify="right", style="bold green")
-        perf_table.add_column("Operational Persona Impact", justify="left", style="cyan")
-
-        perf_table.add_row(
-            "Median Forecast MAE (q_0.50)",
-            f"{test_q50_mae:.2f}%",
-            "Symmetric, unskewed baseline for both personas",
-        )
-        perf_table.add_row(
-            f"Buyer Radar Spike Recall (F{cfg['F_BETA_RECALL_WEIGHT']})",
-            f"{buyer_recall:.1f}%",
-            f"Catches breakouts early (Threshold: τ={optimal_tau_buyer:.3f})",
-        )
-        perf_table.add_row(
-            f"Flipper Triggers (q_0.50 >= {cfg['FLIPPER_FEE_HURDLE_PCT']}%, q_0.10 >= {cfg['Q10_FLOOR_PCT']}%)",
-            f"{int(flipper_signals.sum()):,} trades",
-            "Median return clears fee hurdle with downside shield",
-        )
-        perf_table.add_row(
-            "Buyer Radar Triggers",
-            f"{int(buyer_radar_signals.sum()):,} alerts",
-            "Actionable heads-up on right-tail momentum",
-        )
-
-        console.print()
-        console.print(perf_table)
-        console.print()
-
-    # Save artifact bundle with backward compatibility keys
-    model_output_path.parent.mkdir(parents=True, exist_ok=True)
-
-    joblib.dump(
-        {
-            "quantile_models": quantile_models,
-            "isotonic_calibrator": isotonic_calibrator,
-            "optimal_tau_buyer": optimal_tau_buyer,
-            "regressor": quantile_models[0.50],
-            "feature_cols": FEATURE_COLS,
-            "metrics": {
-                "mae_pct": float(test_q50_mae),
-                "prob_threshold": float(optimal_tau_buyer),
-                "tau_flipper_hurdle": cfg["FLIPPER_FEE_HURDLE_PCT"],
-                "tau_buyer_radar": float(optimal_tau_buyer),
-                "split_date": str(test_start_date.date()),
-            },
-        },
-        model_output_path,
-    )
-
-    elapsed = time.time() - start_time
-    if HAS_RICH:
-        console.print(
-            Panel(
-                f"[bold green]✔ Dual-Persona Engine Serialized:[/bold green] {model_output_path} in {elapsed:.1f}s",
-                box=box.ROUNDED,
-                border_style="green",
+            task.update(
+                f"[bold cyan]Threshold Optimized (F-beta={cfg['F_BETA_RECALL_WEIGHT']:.1f})..."
             )
+            task.advance()
+
+        holdout_bundle = ForecastBundle(
+            quantile_models=quantile_models,
+            isotonic_calibrator=calibrator,
+            feature_cols=tuple(FEATURE_COLS),
+            tau_buyer_radar=optimal_tau_buyer,
+            mae_pct=0.0,
+            split_date=str(split.test_start_date.date()),
         )
-    else:
-        print(f"Model saved to {model_output_path} in {elapsed:.1f}s.")
+        preds = predict_quantiles(holdout_bundle, split.X_test)
+        test_q50_mae = float(mean_absolute_error(split.y_test, preds.q50))
+
+        flipper_signals = (preds.q10 >= cfg["Q10_FLOOR_PCT"]) & (
+            preds.q50 >= cfg["FLIPPER_FEE_HURDLE_PCT"]
+        )
+        buyer_radar_signals = preds.move_prob >= optimal_tau_buyer
+
+        y_test_spikes = (split.y_test >= cfg["SPIKE_THRESHOLD_PCT"]).astype(int)
+        buyer_recall = (
+            float(y_test_spikes[buyer_radar_signals].sum() / max(1, y_test_spikes.sum())) * 100.0
+        )
+
+        print_msg("")
+        render_summary_table(
+            "[bold white]DUAL-PERSONA MODEL EVALUATION DIAGNOSTICS[/bold white]",
+            columns=[
+                ("Diagnostic Dimension", {"style": "bold white"}),
+                ("Holdout Test Metric", {"justify": "right", "style": "bold green"}),
+                ("Operational Persona Impact", {"justify": "left", "style": "cyan"}),
+            ],
+            rows=[
+                (
+                    "Median Forecast MAE (q_0.50)",
+                    f"{test_q50_mae:.2f}%",
+                    "Symmetric, unskewed baseline for both personas",
+                ),
+                (
+                    f"Buyer Radar Spike Recall (F{cfg['F_BETA_RECALL_WEIGHT']})",
+                    f"{buyer_recall:.1f}%",
+                    f"Catches breakouts early (Threshold: τ={optimal_tau_buyer:.3f})",
+                ),
+                (
+                    f"Flipper Triggers (q_0.50 >= {cfg['FLIPPER_FEE_HURDLE_PCT']}%, "
+                    f"q_0.10 >= {cfg['Q10_FLOOR_PCT']}%)",
+                    f"{int(flipper_signals.sum()):,} trades",
+                    "Median return clears fee hurdle with downside shield",
+                ),
+                (
+                    "Buyer Radar Triggers",
+                    f"{int(buyer_radar_signals.sum()):,} alerts",
+                    "Actionable heads-up on right-tail momentum",
+                ),
+            ],
+            border_style="bright_black",
+            header_style="bold magenta",
+        )
+        print_msg("")
+
+        ensure_data_dirs()
+        model_output_path.parent.mkdir(parents=True, exist_ok=True)
+        final_bundle = ForecastBundle(
+            quantile_models=quantile_models,
+            isotonic_calibrator=calibrator,
+            feature_cols=tuple(FEATURE_COLS),
+            tau_buyer_radar=optimal_tau_buyer,
+            mae_pct=test_q50_mae,
+            split_date=str(split.test_start_date.date()),
+        )
+        joblib.dump(final_bundle.to_artifact(), model_output_path)
+
+        print_msg(
+            f"[bold green]✔ Dual-Persona Engine Serialized:[/bold green] "
+            f"{model_output_path} in {elapsed():.1f}s"
+        )
 
 
 if __name__ == "__main__":

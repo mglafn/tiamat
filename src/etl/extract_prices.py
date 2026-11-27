@@ -1,23 +1,28 @@
-from contextlib import ExitStack
+"""
+src/etl/extract_prices.py
+-------------------------
+Low-memory ijson streaming generator over MTGJSON AllPrices.json(.xz) feeds.
+"""
+
 import lzma
 from pathlib import Path
+
 import ijson
 
-from src.config import ALL_PRICES_JSON_PATH, ALL_PRICES_XZ_PATH
+from src.config import resolve_raw_prices_path
 
 
-def stream_mtg_prices(file_path):
+def stream_mtg_prices(file_path: str | Path):
     path = Path(file_path)
     print(f"Starting stream extraction from {path}...")
-    opener = lzma.open if str(path).endswith(".xz") else open
-    with ExitStack() as stack:
-        f = stack.enter_context(opener(path, "rb"))
+    opener = lzma.open if path.suffix == ".xz" else open
+    with opener(path, "rb") as f:
         for card_uuid, price_data in ijson.kvitems(f, "data"):
             yield card_uuid, price_data
 
 
-def main():
-    raw_data_path = ALL_PRICES_XZ_PATH if ALL_PRICES_XZ_PATH.exists() else ALL_PRICES_JSON_PATH
+def main() -> None:
+    raw_data_path = resolve_raw_prices_path()
     if not raw_data_path.exists():
         print("Please download AllPrices.json.xz and place it in data/raw/")
         return

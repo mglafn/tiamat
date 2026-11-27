@@ -1,23 +1,25 @@
-# Core Data Processing & Streaming ETL 
+# Core Data Processing & Streaming ETL
 ijson
 pandas
 numpy
 duckdb
-tqdm    
-python-dotenv
 requests
 
 # Machine Learning & Time-Series Forecasting
 scikit-learn
 xgboost
+joblib
 
 # API Layer & Microservice
 fastapi
 uvicorn
 pydantic
 
+# CLI Output
+rich
+
 # Developer Utilities & Testing
 pytest
 black
-rich
+ruff
 httpx2

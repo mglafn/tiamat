@@ -4,18 +4,21 @@ src/analytics/sizing.py
 Position sizing and capital allocation policies.
 """
 
-from typing import Optional, Protocol, Union
+from typing import Literal, Optional, Protocol
+
 import numpy as np
 import pandas as pd
 
+from src.analytics.types import NumericOrSeries, UnitsOrSeries
 from src.config import MODEL_CONFIG, SIZING_CONFIG
 
-NumericOrSeries = Union[float, pd.Series]
-UnitsOrSeries = Union[int, pd.Series]
+SizingMode = Literal["flat", "kelly"]
 
 
 class SizingPolicy(Protocol):
     """Policy interface returning integer unit allocations for candidate trades."""
+
+    requires_positive_units: bool
 
     def allocate(
         self,
@@ -28,6 +31,8 @@ class SizingPolicy(Protocol):
 
 class FixedCapSizingPolicy:
     """PLACEHOLDER (HQ-02): Fixed per-asset dollar ceiling and unit cap."""
+
+    requires_positive_units: bool = True
 
     def __init__(
         self,
@@ -46,7 +51,7 @@ class FixedCapSizingPolicy:
         basis: NumericOrSeries,
         amihud: Optional[NumericOrSeries] = None,
     ) -> UnitsOrSeries:
-        del amihud  # PLACEHOLDER: Unused pending real volume/depth liquidity policy
+        del amihud  # PLACEHOLDER (HQ-02): Unused pending real volume/depth liquidity policy
         viable_mask = (lower_bound_return_pct >= self.q10_floor_pct) & (expected_roi_pct > 0.0)
         raw_units = np.floor(self.max_position_dollars / np.maximum(basis, 0.01))
         bounded_units = np.clip(raw_units, 0.0, float(self.max_units_per_asset))
@@ -58,6 +63,8 @@ class FixedCapSizingPolicy:
 
 class FlatSizingPolicy:
     """Allocates a single unit per asset regardless of capital basis."""
+
+    requires_positive_units: bool = False
 
     def allocate(
         self,
@@ -72,6 +79,16 @@ class FlatSizingPolicy:
         return 1
 
 
+def sizing_policy_for(mode: SizingMode) -> SizingPolicy:
+    """Resolve a validated sizing policy instance from the CLI/API mode string."""
+    if mode == "kelly":
+        return FixedCapSizingPolicy()
+    if mode == "flat":
+        return FlatSizingPolicy()
+    raise ValueError(f"Unsupported sizing mode '{mode}' (expected 'flat' or 'kelly').")
+
+
+# Legacy wrapper retained for test_api.py compatibility pending HQ-02
 def calculate_position_size(
     expected_roi_pct: NumericOrSeries,
     lower_bound_return_pct: NumericOrSeries,
@@ -82,7 +99,7 @@ def calculate_position_size(
     max_units_per_asset: int = SIZING_CONFIG["MAX_UNITS_PER_ASSET"],
 ) -> UnitsOrSeries:
     """Allocates integer units bounded by a fixed per-asset dollar ceiling and unit cap."""
-    del portfolio_equity  # PLACEHOLDER: Unused pending portfolio-level equity allocator
+    del portfolio_equity  # PLACEHOLDER (HQ-02): Unused pending portfolio-level equity allocator
     policy = FixedCapSizingPolicy(
         max_position_dollars=max_position_dollars,
         max_units_per_asset=max_units_per_asset,

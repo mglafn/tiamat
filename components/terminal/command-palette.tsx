@@ -1,9 +1,10 @@
-"use client"
+'use client'
 
-import { useEffect, useRef, useState } from "react"
-import { CornerDownLeft, Loader2, Search } from "lucide-react"
-import { useSearch } from "@/lib/hooks"
-import { usd } from "@/lib/format"
+import { useEffect, useRef, useState } from 'react'
+import { CornerDownLeft, Loader2, Search } from 'lucide-react'
+import { useSearch } from '@/lib/hooks'
+import { usd } from '@/lib/format'
+import { useListNavigation } from '@/lib/use-list-navigation'
 
 interface CommandPaletteProps {
   open: boolean
@@ -11,24 +12,26 @@ interface CommandPaletteProps {
   onSelect: (uuid: string, finish?: string) => void
 }
 
-export function CommandPalette({
-  open,
+export function CommandPalette({ open, onClose, onSelect }: CommandPaletteProps) {
+  if (!open) return null
+  return <CommandPaletteDialog onClose={onClose} onSelect={onSelect} />
+}
+
+function CommandPaletteDialog({
   onClose,
   onSelect,
-}: CommandPaletteProps) {
-  const [query, setQuery] = useState("")
-  const [debouncedQuery, setDebouncedQuery] = useState("")
-  const [active, setActive] = useState(0)
+}: {
+  onClose: () => void
+  onSelect: (uuid: string, finish?: string) => void
+}) {
+  const [query, setQuery] = useState('')
+  const [debouncedQuery, setDebouncedQuery] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    if (open) {
-      setQuery("")
-      setDebouncedQuery("")
-      setActive(0)
-      requestAnimationFrame(() => inputRef.current?.focus())
-    }
-  }, [open])
+    const id = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(id)
+  }, [])
 
   useEffect(() => {
     const handler = setTimeout(() => {
@@ -40,35 +43,23 @@ export function CommandPalette({
   const { data: results = [], isLoading } = useSearch(debouncedQuery)
   const isDebouncing = query.trim() !== debouncedQuery.trim()
   const isSearching = (isLoading || isDebouncing) && query.trim().length >= 2
-
   const totalItems = isSearching ? 0 : results.length
 
-  useEffect(() => {
-    setActive(0)
-  }, [totalItems])
-
-  if (!open) return null
-
-  const handleKey = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return
-
-    if (e.key === "Escape") {
-      onClose()
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault()
-      setActive((a) => Math.min(a + 1, Math.max(0, totalItems - 1)))
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault()
-      setActive((a) => Math.max(a - 1, 0))
-    } else if (e.key === "Enter") {
-      e.preventDefault()
-      const pick = results[active]
+  const {
+    activeIndex: active,
+    setActiveIndex: setActive,
+    onKeyDown: handleKey,
+  } = useListNavigation(totalItems, {
+    ignoreIme: true,
+    onEscape: onClose,
+    onSelect: (index) => {
+      const pick = results[index]
       if (pick) {
         onSelect(pick.uuid, pick.finish)
         onClose()
       }
-    }
-  }
+    },
+  })
 
   return (
     <div
@@ -92,7 +83,10 @@ export function CommandPalette({
           <input
             ref={inputRef}
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value)
+              setActive(0)
+            }}
             onKeyDown={handleKey}
             placeholder="Resolve asset… e.g. Ragavan, Mox, Black Lotus…"
             className="w-full bg-transparent py-3 text-[13px] text-foreground outline-none placeholder:text-dim"
@@ -112,18 +106,16 @@ export function CommandPalette({
 
           {isSearching && (
             <div className="flex items-center justify-center gap-2 p-6 text-[12px] text-dim">
-              <Loader2 className="h-4 w-4 animate-spin text-accent" /> Resolving
-              printings across catalog…
+              <Loader2 className="h-4 w-4 animate-spin text-accent" /> Resolving printings across
+              catalog…
             </div>
           )}
 
-          {!isSearching &&
-            query.trim().length >= 2 &&
-            results.length === 0 && (
-              <p className="px-3 py-4 text-[11px] text-dim">
-                No printings found for &quot;{query}&quot;.
-              </p>
-            )}
+          {!isSearching && query.trim().length >= 2 && results.length === 0 && (
+            <p className="px-3 py-4 text-[11px] text-dim">
+              No printings found for &quot;{query}&quot;.
+            </p>
+          )}
 
           {!isSearching &&
             results.map((r, i) => {
@@ -139,16 +131,12 @@ export function CommandPalette({
                     onClose()
                   }}
                   className={`flex w-full items-center gap-3 border-b border-border/40 px-3 py-2 text-left text-[12px] transition-colors ${
-                    isItemActive ? "bg-accent/15" : "hover:bg-surface-2/60"
+                    isItemActive ? 'bg-accent/15' : 'hover:bg-surface-2/60'
                   }`}
                 >
                   <div className="min-w-0 flex-1">
                     <div className="truncate">
-                      <span
-                        className={
-                          isItemActive ? "text-accent font-medium" : "text-foreground"
-                        }
-                      >
+                      <span className={isItemActive ? 'text-accent font-medium' : 'text-foreground'}>
                         {r.name}
                       </span>
                       <span className="ml-2 text-dim">({r.set_code})</span>
@@ -163,12 +151,8 @@ export function CommandPalette({
                   <span className="tnum shrink-0 text-muted-foreground">
                     {usd(r.floor_price, { compact: true })}
                   </span>
-                  <span className="tnum shrink-0 text-[10px] text-dim">
-                    {r.vendor_count}V
-                  </span>
-                  {isItemActive && (
-                    <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-accent" />
-                  )}
+                  <span className="tnum shrink-0 text-[10px] text-dim">{r.vendor_count}V</span>
+                  {isItemActive && <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-accent" />}
                 </button>
               )
             })}
@@ -178,7 +162,7 @@ export function CommandPalette({
           <span>↑↓ Navigate</span>
           <span>↵ Load asset</span>
           <span className="ml-auto">
-            {results.length} result{results.length === 1 ? "" : "s"}
+            {results.length} result{results.length === 1 ? '' : 's'}
           </span>
         </div>
       </div>
