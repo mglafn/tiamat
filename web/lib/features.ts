@@ -8,9 +8,15 @@ export const FEATURE_LABELS: Record<string, string> = {
   sma_ratio: 'SMA-7 / SMA-30',
   vendor_delta_7d: 'Vendor Δ (7D)',
   bid_ask_spread_ratio: 'Buylist Spread',
-  spread_velocity_7d: 'Spread Δ (7D)',
+  spread_velocity_7d: 'Gap change (7D)',
   is_foil: 'Foil / Etched',
   rarity_score: 'Rarity',
+}
+
+export const FEATURE_TOOLTIPS: Record<string, string> = {
+  bid_ask_spread_ratio:
+    "Retail vs. buylist gap. Negative means Card Kingdom's buylist is higher than TCGplayer retail.",
+  spread_velocity_7d: '7-day change in the retail vs. buylist gap (percentage points).',
 }
 
 const RARITY_FALLBACK: Record<number, string> = {
@@ -51,7 +57,7 @@ export function formatFeatureValue(key: string, value: number | null, rarity?: s
     case 'is_foil':
       return value >= 1 ? 'Yes' : 'No'
     case 'bid_ask_spread_ratio':
-      return pct(value * 100)
+      return pct(value * 100, false)
     case 'spread_velocity_7d': {
       const pts = value * 100
       const abs = Math.abs(pts).toFixed(1)

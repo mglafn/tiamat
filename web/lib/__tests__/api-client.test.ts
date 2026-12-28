@@ -9,8 +9,8 @@ describe('buildUrl', () => {
     expect(buildUrl('/api/v1/search', { name: 'Ragavan, Nimble', limit: 20 })).toBe(
       '/api/v1/search?name=Ragavan%2C+Nimble&limit=20',
     )
-    expect(buildUrl('/api/v1/signals', { min_price: 5, sort: 'current_price' })).toBe(
-      '/api/v1/signals?min_price=5&sort=current_price',
+    expect(buildUrl('/api/v1/signals', { finish: 'foil', min_price: 5 })).toBe(
+      '/api/v1/signals?finish=foil&min_price=5',
     )
   })
 })

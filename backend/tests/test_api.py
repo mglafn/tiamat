@@ -67,17 +67,15 @@ def test_docs_redirect(api_client):
 
 
 def test_signals_and_model_info_endpoints(api_client):
-    res = api_client.get("/api/v1/signals?sort=spike_prob&limit=10")
+    res = api_client.get("/api/v1/signals?limit=10")
     assert res.status_code == 200
     rows = res.json()
     assert len(rows) == 5
     assert rows[0]["uuid"] in {"uuid-a", "uuid-e"}
+    assert rows[0]["spike_prob"] >= rows[-1]["spike_prob"]
     assert "q50_pct" not in rows[0]
     assert len(api_client.get("/api/v1/signals?min_price=20").json()) == 1
-    expensive_first = api_client.get("/api/v1/signals?sort=current_price").json()
-    assert expensive_first[0]["current_price"] == 60.0
     assert api_client.get("/api/v1/signals?finish=invalid").status_code == 422
-    assert api_client.get("/api/v1/signals?sort=band_width").status_code == 422
 
     info = api_client.get("/api/v1/model")
     assert info.status_code == 200
@@ -129,6 +127,7 @@ def test_search_validation_wildcards_and_forecast_backing(api_client, fixture_db
             "collector_number": "77",
             "finish": "normal",
             "current_price": 5.0,
+            "spike_prob": 0.25,
         }
     ]
 

@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import { Geist_Mono } from 'next/font/google'
+import { AppShell } from '@/components/app-shell'
 import './globals.css'
 
 const geistMono = Geist_Mono({ subsets: ['latin'], variable: '--font-geist-mono' })
@@ -22,7 +23,9 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" className={`h-full bg-background ${geistMono.variable}`}>
-      <body className="h-full bg-background text-foreground font-mono antialiased">{children}</body>
+      <body className="min-h-full bg-background font-mono text-sm text-foreground antialiased">
+        <AppShell>{children}</AppShell>
+      </body>
     </html>
   )
 }

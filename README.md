@@ -22,8 +22,8 @@ for the holdout results, baselines, calibration, and illustrative fee impact.
   baselines, reports ranking and calibration metrics, refits on all labeled rows, and
   writes current scores and metadata into DuckDB.
 - **API:** `api.py` reads the scored database without loading the training model.
-- **Web:** `web/` is a Next.js dashboard for the watchlist, per-card history and details,
-  model evaluation, and card search.
+- **Web:** `web/` is a Next.js dashboard with a 2-column watchlist/card-inspection workspace
+  at `/` and a dedicated model evaluation page at `/model`.
 
 ## Run locally
 
@@ -72,8 +72,8 @@ API_URL=http://127.0.0.1:8000 npm run start
 ## API
 
 - `GET /health` — database, snapshot, and model status.
-- `GET /api/v1/signals` — scored watchlist; supports finish, minimum price, sort, and
-  limit filters.
+- `GET /api/v1/signals` — top-100 scored watchlist ordered by spike probability; supports
+  finish, minimum price, and limit filters.
 - `GET /api/v1/model` — holdout metrics, baselines, calibration, and fee summaries.
 - `GET /api/v1/forecast/{uuid}` — one card's score, feature values, and staleness.
 - `GET /api/v1/card/history/{uuid}` — recent price and SMA-7 history.

@@ -5,7 +5,6 @@
   --color-foreground: var(--foreground);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
-  --color-surface-3: var(--surface-3);
   --color-panel: var(--panel);
   --color-border: var(--border);
   --color-border-strong: var(--border-strong);
@@ -30,12 +29,11 @@
   --foreground: oklch(0.92 0.01 240);
   --surface: oklch(0.165 0.013 250);
   --surface-2: oklch(0.2 0.015 250);
-  --surface-3: oklch(0.24 0.018 250);
   --panel: oklch(0.15 0.012 250);
   --border: oklch(0.25 0.015 250);
   --border-strong: oklch(0.34 0.02 250);
-  --muted-foreground: oklch(0.68 0.02 245);
-  --dim: oklch(0.58 0.02 245);
+  --muted-foreground: oklch(0.74 0.02 245);
+  --dim: oklch(0.64 0.02 245);
 
   --accent: oklch(0.74 0.14 205);
   --accent-foreground: oklch(0.14 0.012 250);
@@ -45,7 +43,6 @@
   --warn: oklch(0.82 0.16 85);
 
   --sma7: oklch(0.72 0.18 285);
-  --forecast: var(--accent);
 }
 
 @layer base {
@@ -56,7 +53,7 @@
     @apply bg-background;
   }
   body {
-    @apply bg-background text-foreground font-mono antialiased selection:bg-accent/30 selection:text-accent;
+    @apply bg-background text-foreground font-mono text-sm antialiased selection:bg-accent/30 selection:text-accent;
     font-feature-settings:
       'tnum' 1,
       'zero' 1,
@@ -112,4 +109,3 @@
     animation: blink 1.2s step-end infinite;
   }
 }
-

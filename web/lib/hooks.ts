@@ -13,7 +13,6 @@ import type {
   PredictionResponse,
   PriceHistoryPoint,
   SignalItem,
-  SignalSort,
 } from './types'
 
 const HEALTH_POLL_MS = 30_000
@@ -32,10 +31,10 @@ export function useHealth() {
   })
 }
 
-export function useSignals(finish: FinishFilter, sort: SignalSort = 'spike_prob', minPrice = 1) {
+export function useSignals(finish: FinishFilter, minPrice = 1) {
   const { data, error, isLoading, isValidating, mutate } = useSWR<SignalItem[]>(
-    ['signals', finish, sort, minPrice],
-    () => apiClient.getSignals(finish === 'all' ? undefined : finish, sort, minPrice),
+    ['signals', finish, minPrice],
+    () => apiClient.getSignals(finish === 'all' ? undefined : finish, minPrice),
     {
       keepPreviousData: true,
       dedupingInterval: DEDUPE_MS.lists,

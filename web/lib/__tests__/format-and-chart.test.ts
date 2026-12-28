@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { buildChartGeometry, buildTimeSeries } from '../chart'
-import { displayName, isActiveSignal, pct, shortUuid, usd } from '../format'
+import { buildChartGeometry, buildTimeSeries, findNearestPointIndex } from '../chart'
+import { formatFeatureValue } from '../features'
+import { displayName, pct, shortUuid, usd } from '../format'
 import type { PriceHistoryPoint } from '../types'
 
 describe('format helpers', () => {
-  it('formats currency, compact currency, percentages, identifiers, and threshold flags', () => {
+  it('formats currency, compact currency, percentages, identifiers, and spreads', () => {
     expect(usd(1234.5)).toBe('$1,234.50')
     expect(usd(1234.5, { compact: true })).toBe('$1.23K')
     expect(usd(-1)).toBe('−$1.00')
@@ -20,8 +21,8 @@ describe('format helpers', () => {
     expect(displayName({ uuid: '12345678-abcd-efgh', name: '12345678-abcd-efgh' })).toBe(
       '1234-efgh',
     )
-    expect(isActiveSignal({ spike_prob: 0.2, spike_prob_threshold: 0.2 })).toBe(true)
-    expect(isActiveSignal({ spike_prob: 0.19, spike_prob_threshold: 0.2 })).toBe(false)
+    expect(formatFeatureValue('bid_ask_spread_ratio', 0.6964)).toBe('69.64%')
+    expect(formatFeatureValue('bid_ask_spread_ratio', -0.1228)).toBe('−12.28%')
   })
 })
 
@@ -48,10 +49,20 @@ describe('buildTimeSeries and buildChartGeometry', () => {
     expect(geom.sma7LinePath.startsWith('M ')).toBe(true)
   })
 
-  it('places ASOF marker at the latest history point and handles single-point series', () => {
+  it('exposes plotted points for hover lookup and handles single-point series', () => {
     const single: PriceHistoryPoint[] = [{ price_date: '2026-09-15', price: 10.0, sma_7: 10.0 }]
-    const geom = buildChartGeometry(buildTimeSeries(single))
-    expect(geom.singleHistoryPoint).not.toBeNull()
-    expect(geom.xTicks.map((t) => t.x)).toContain(geom.asofX)
+    const singleGeom = buildChartGeometry(buildTimeSeries(single))
+    expect(singleGeom.singleHistoryPoint).not.toBeNull()
+    expect(singleGeom.plottedPoints).toHaveLength(1)
+    expect(findNearestPointIndex(singleGeom.plottedPoints, 999)).toBe(0)
+    expect(findNearestPointIndex([], 100)).toBeNull()
+
+    const series: PriceHistoryPoint[] = [
+      { price_date: '2026-09-14', price: 10.0, sma_7: 10.0 },
+      { price_date: '2026-09-15', price: 12.0, sma_7: 11.0 },
+    ]
+    const geom = buildChartGeometry(buildTimeSeries(series))
+    expect(findNearestPointIndex(geom.plottedPoints, geom.plottedPoints[0].x)).toBe(0)
+    expect(findNearestPointIndex(geom.plottedPoints, geom.plottedPoints[1].x)).toBe(1)
   })
 })

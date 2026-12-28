@@ -38,10 +38,6 @@ from tiamat.schemas import (
 logger = logging.getLogger(__name__)
 DB_TABLES = frozenset({"dim_cards", "fact_prices", "fact_card_features"})
 MODEL_TABLES = frozenset({"fact_forecasts", "dim_model_metadata"})
-SIGNAL_ORDER_COLS = {
-    "spike_prob": "f.spike_prob",
-    "current_price": "f.current_price",
-}
 
 
 def get_db_path(request: Request) -> Path:
@@ -124,7 +120,6 @@ def health_check(db_path: Path = Depends(get_db_path)):
 def get_signals(
     finish: Literal["normal", "foil", "etched"] | None = Query(None),
     min_price: float = Query(MIN_PRICE_USD, ge=MIN_PRICE_USD),
-    sort: Literal["spike_prob", "current_price"] = Query("spike_prob"),
     limit: int = Query(100, ge=1, le=200),
     db_conn: duckdb.DuckDBPyConnection = Depends(get_db),
 ):
@@ -134,22 +129,21 @@ def get_signals(
         finish_clause = "AND f.finish = ?"
         params.append(finish)
     params.append(int(limit))
-    order_col = SIGNAL_ORDER_COLS[sort]
     # Keep list filter relative to DB max so paused ETL does not empty the watchlist.
     query = f"""
         SELECT f.uuid,
-               COALESCE(d.name, f.uuid) AS name,
-               COALESCE(d.set_code, '{NO_SET_CODE}') AS set_code,
-               f.finish,
-               CAST(f.price_date AS VARCHAR) AS price_date,
-               ROUND(f.current_price, 2) AS current_price,
-               ROUND(f.spike_prob, 4) AS spike_prob
+              COALESCE(d.name, f.uuid) AS name,
+              COALESCE(d.set_code, '{NO_SET_CODE}') AS set_code,
+              f.finish,
+              CAST(f.price_date AS VARCHAR) AS price_date,
+              ROUND(f.current_price, 2) AS current_price,
+              ROUND(f.spike_prob, 4) AS spike_prob
         FROM fact_forecasts f
         LEFT JOIN dim_cards d ON f.uuid = d.uuid
         WHERE f.current_price >= ? {finish_clause}
           AND DATE_DIFF('day', f.price_date, (SELECT MAX(price_date) FROM fact_forecasts))
               <= {QUOTE_MAX_STALENESS_DAYS}
-        ORDER BY {order_col} DESC, f.spike_prob DESC, f.uuid ASC, f.finish ASC
+        ORDER BY f.spike_prob DESC, f.uuid ASC, f.finish ASC
         LIMIT ?
     """
     return [SignalItem(**row) for row in fetch_dicts(db_conn, query, params)]
@@ -183,8 +177,8 @@ def get_card_history(
             WHERE uuid = ? AND finish = ?
         )
         SELECT CAST(price_date AS VARCHAR) AS price_date,
-               ROUND(current_price, 2) AS price,
-               ROUND(sma_7, 2) AS sma_7
+              ROUND(current_price, 2) AS price,
+              ROUND(sma_7, 2) AS sma_7
         FROM card_history
         WHERE DATE_DIFF('day', price_date, max_date) < ?
         ORDER BY price_date ASC
@@ -213,11 +207,12 @@ def search_card_by_name(
     escaped = stripped.replace("!", "!!").replace("%", "!%").replace("_", "!_")
     query = """
         SELECT d.uuid,
-               d.name,
-               d.set_code,
-               CAST(d.collector_number AS VARCHAR) AS collector_number,
-               f.finish,
-               ROUND(f.current_price, 2) AS current_price
+              d.name,
+              d.set_code,
+              CAST(d.collector_number AS VARCHAR) AS collector_number,
+              f.finish,
+              ROUND(f.current_price, 2) AS current_price,
+              ROUND(f.spike_prob, 4) AS spike_prob
         FROM fact_forecasts f
         JOIN dim_cards d ON f.uuid = d.uuid
         WHERE d.name ILIKE ? ESCAPE '!'
@@ -241,9 +236,9 @@ def get_card_summary(card_uuid: str, db_conn: duckdb.DuckDBPyConnection = Depend
         db_conn,
         f"""
         SELECT uuid,
-               COALESCE(name, '{UNKNOWN_CARD_NAME}') AS name,
-               COALESCE(set_code, '{NO_SET_CODE}') AS set_code,
-               CAST(collector_number AS VARCHAR) AS collector_number
+              COALESCE(name, '{UNKNOWN_CARD_NAME}') AS name,
+              COALESCE(set_code, '{NO_SET_CODE}') AS set_code,
+              CAST(collector_number AS VARCHAR) AS collector_number
         FROM dim_cards
         WHERE uuid = ?
         """,
@@ -276,13 +271,13 @@ def get_forecast(
         db_conn,
         f"""
         SELECT f.uuid,
-               f.finish,
-               COALESCE(NULLIF(LOWER(TRIM(d.rarity)), ''), 'unknown') AS rarity,
-               f.price_date,
-               ROUND(f.current_price, 2) AS current_price,
-               ROUND(f.spike_prob, 4) AS spike_prob,
-               m.payload_json,
-               {feature_cols_sql}
+              f.finish,
+              COALESCE(NULLIF(LOWER(TRIM(d.rarity)), ''), 'unknown') AS rarity,
+              f.price_date,
+              ROUND(f.current_price, 2) AS current_price,
+              ROUND(f.spike_prob, 4) AS spike_prob,
+              m.payload_json,
+              {feature_cols_sql}
         FROM fact_forecasts f
         LEFT JOIN (SELECT payload_json FROM dim_model_metadata LIMIT 1) m ON true
         LEFT JOIN dim_cards d ON f.uuid = d.uuid

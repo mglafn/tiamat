@@ -131,3 +131,4 @@ class CardSearchResult(BaseModel):
     collector_number: str | None = None
     finish: str
     current_price: float
+    spike_prob: float

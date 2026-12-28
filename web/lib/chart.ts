@@ -27,9 +27,16 @@ interface ChartDimensions extends ChartSize {
 
 export const DEFAULT_CHART_SIZE: ChartSize = { width: 800, height: 380 }
 
+export interface PlottedPoint {
+  x: number
+  y: number
+  smaY: number | null
+  point: ChartPoint
+}
+
 export interface ChartGeometry {
   dims: ChartDimensions
-  asofX: number
+  plottedPoints: PlottedPoint[]
   historyLinePath: string
   singleHistoryPoint: { x: number; y: number } | null
   sma7LinePath: string
@@ -96,10 +103,10 @@ export function buildChartGeometry(
   const dims: ChartDimensions = {
     width: Math.max(240, size.width),
     height: Math.max(160, size.height),
-    padLeft: 56,
-    padRight: 32,
-    padTop: 28,
-    padBottom: 28,
+    padLeft: 68,
+    padRight: 20,
+    padTop: 18,
+    padBottom: 32,
   }
   const { width, height, padLeft, padRight, padTop, padBottom } = dims
   const plotW = width - padLeft - padRight
@@ -149,7 +156,7 @@ export function buildChartGeometry(
   const xTicks: { date: string; x: number }[] = []
   for (const tick of rawXTicks) {
     const prev = xTicks[xTicks.length - 1]
-    if (prev && tick.x - prev.x < 40) {
+    if (prev && tick.x - prev.x < 56) {
       if (tick.day === maxDay) xTicks[xTicks.length - 1] = { date: tick.date, x: tick.x }
       continue
     }
@@ -158,10 +165,16 @@ export function buildChartGeometry(
 
   const singleHistoryPoint =
     points.length === 1 ? { x: getX(points[0].day), y: getY(points[0].price) } : null
+  const plottedPoints: PlottedPoint[] = points.map((p) => ({
+    x: getX(p.day),
+    y: getY(p.price),
+    smaY: p.sma7 != null ? getY(p.sma7) : null,
+    point: p,
+  }))
 
   return {
     dims,
-    asofX: getX(maxDay),
+    plottedPoints,
     historyLinePath: toSvgPath(points, getX, getY, (p) => p.price),
     singleHistoryPoint,
     sma7LinePath: toSvgPath(
@@ -173,4 +186,21 @@ export function buildChartGeometry(
     yTicks,
     xTicks,
   }
+}
+
+export function findNearestPointIndex(
+  plottedPoints: readonly PlottedPoint[],
+  svgX: number,
+): number | null {
+  if (plottedPoints.length === 0) return null
+  let bestIdx = 0
+  let bestDist = Math.abs(plottedPoints[0].x - svgX)
+  for (let i = 1; i < plottedPoints.length; i++) {
+    const dist = Math.abs(plottedPoints[i].x - svgX)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIdx = i
+    }
+  }
+  return bestIdx
 }

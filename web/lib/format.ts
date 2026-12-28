@@ -4,8 +4,6 @@
  * Number formatting and presentation helpers for currency, percentages, and identifiers.
  */
 
-import type { PredictionResponse } from './types'
-
 const FIXED2 = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
@@ -49,10 +47,4 @@ export function returnTone(value: number): string {
 
 export function pairKey(row: { uuid: string; finish: string }): string {
   return `${row.uuid}:${row.finish}`
-}
-
-export function isActiveSignal(
-  forecast: Pick<PredictionResponse, 'spike_prob' | 'spike_prob_threshold'>,
-): boolean {
-  return forecast.spike_prob >= forecast.spike_prob_threshold
 }

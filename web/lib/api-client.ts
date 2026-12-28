@@ -7,7 +7,6 @@ import type {
   PredictionResponse,
   PriceHistoryPoint,
   SignalItem,
-  SignalSort,
 } from './types'
 
 const REQUEST_TIMEOUT_MS = 6000
@@ -113,15 +112,8 @@ export const apiClient = {
       }
     }
   },
-  getSignals: (
-    finish?: Finish,
-    sort: SignalSort = 'spike_prob',
-    minPrice = 1,
-    limit = SIGNAL_LIST_LIMIT,
-  ) =>
-    apiFetch<SignalItem[]>(
-      buildUrl('/api/v1/signals', { finish, sort, min_price: minPrice, limit }),
-    ),
+  getSignals: (finish?: Finish, minPrice = 1, limit = SIGNAL_LIST_LIMIT) =>
+    apiFetch<SignalItem[]>(buildUrl('/api/v1/signals', { finish, min_price: minPrice, limit })),
   getModelInfo: () => apiFetch<ModelInfoResponse>('/api/v1/model'),
   getHistory: (uuid: string, finish = 'normal', days = 60) =>
     apiFetch<PriceHistoryPoint[]>(

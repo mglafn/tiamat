@@ -1,25 +1,3 @@
-import type { ReactNode } from 'react'
-
-interface PanelHeaderProps {
-  title: string
-  icon?: ReactNode
-  right?: ReactNode
-}
-
-export function PanelHeader({ title, icon, right }: PanelHeaderProps) {
-  return (
-    <div className="flex items-center justify-between border-b border-border-strong bg-surface px-3 py-1.5">
-      <div className="flex items-center gap-2">
-        {icon}
-        <h2 className="text-[11px] font-semibold uppercase tracking-widest text-foreground">
-          {title}
-        </h2>
-      </div>
-      {right}
-    </div>
-  )
-}
-
 interface SegmentedOption<T extends string | number> {
   value: T
   label: string
@@ -54,7 +32,7 @@ export function SegmentedControl<T extends string | number>({
       {options.map((opt) => {
         const active = opt.value === value
         const btnClass = [
-          'px-1.5 py-0.5 transition-colors',
+          'px-2 py-1 text-xs transition-colors',
           buttonClassName,
           active
             ? ['bg-accent font-semibold text-accent-foreground', activeClassName]

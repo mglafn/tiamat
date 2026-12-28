@@ -128,6 +128,5 @@ export interface CardSearchResult {
   collector_number?: string | null
   finish: Finish
   current_price: number
+  spike_prob: number
 }
-
-export type SignalSort = 'spike_prob' | 'current_price'
