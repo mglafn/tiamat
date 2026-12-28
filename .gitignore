@@ -33,6 +33,7 @@ data/raw/
 AllPrices.json
 cards.csv
 repomix-output.xml
+<<<<<<< Updated upstream
 data/mtg_prices_full.duckdb
 
 # .repomixignore
@@ -41,3 +42,11 @@ components/terminal/methodology-modal.tsx
 components/terminal/strategy-lab-modal.tsx
 components/terminal/forecast-panel.tsx
 README.md
+=======
+data/*.duckdb
+data/*.duckdb.*
+models/*.joblib
+*.wal
+*.part
+>>>>>>> Stashed changes
+data/mtg_prices.duckdb
