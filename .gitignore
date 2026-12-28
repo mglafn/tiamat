@@ -40,3 +40,4 @@ data/*.duckdb.*
 models/*.joblib
 *.wal
 *.part
+data/mtg_prices.duckdb
