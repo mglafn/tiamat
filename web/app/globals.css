@@ -1,7 +1,5 @@
 @import 'tailwindcss';
 
-@custom-variant dark (&:is(.dark *));
-
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
@@ -19,18 +17,8 @@
   --color-up: var(--up);
   --color-down: var(--down);
   --color-warn: var(--warn);
-<<<<<<< Updated upstream:app/globals.css
-
-  --color-hist: var(--hist);
-  --color-sma7: var(--sma7);
-  --color-sma30: var(--sma30);
-  --color-forecast: var(--forecast);
-  --color-band: var(--band);
-=======
->>>>>>> Stashed changes:web/app/globals.css
 
   --font-mono: var(--font-geist-mono), ui-monospace, monospace;
-  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
 
   --radius-sm: 2px;
   --radius-md: 3px;
@@ -41,7 +29,7 @@
   --background: oklch(0.135 0.012 250);
   --foreground: oklch(0.92 0.01 240);
   --surface: oklch(0.165 0.013 250);
-  --surface-2: oklch(0.20 0.015 250);
+  --surface-2: oklch(0.2 0.015 250);
   --surface-3: oklch(0.24 0.018 250);
   --panel: oklch(0.15 0.012 250);
   --border: oklch(0.25 0.015 250);
@@ -56,16 +44,8 @@
   --down: oklch(0.66 0.22 24);
   --warn: oklch(0.82 0.16 85);
 
-<<<<<<< Updated upstream:app/globals.css
-  --hist: oklch(0.80 0.02 240);
-  --sma7: oklch(0.72 0.18 285);
-  --sma30: oklch(0.55 0.04 250);
-  --forecast: oklch(0.78 0.15 200);
-  --band: oklch(0.65 0.10 230);
-=======
   --sma7: oklch(0.72 0.18 285);
   --forecast: var(--accent);
->>>>>>> Stashed changes:web/app/globals.css
 }
 
 @layer base {
@@ -77,7 +57,10 @@
   }
   body {
     @apply bg-background text-foreground font-mono antialiased selection:bg-accent/30 selection:text-accent;
-    font-feature-settings: 'tnum' 1, 'zero' 1, 'ss01' 1;
+    font-feature-settings:
+      'tnum' 1,
+      'zero' 1,
+      'ss01' 1;
   }
   ::-webkit-scrollbar {
     width: 6px;
@@ -97,49 +80,31 @@
 
 @layer utilities {
   .grid-scan {
-    background-image: 
-      linear-gradient(to bottom, color-mix(in oklch, var(--foreground) 2.5%, transparent) 0, color-mix(in oklch, var(--foreground) 2.5%, transparent) 1px, transparent 1px, transparent 2px),
-      radial-gradient(ellipse at 50% -20%, color-mix(in oklch, var(--accent) 6%, transparent), transparent 70%);
-    background-size: 100% 2px, 100% 100%;
+    background-image:
+      linear-gradient(
+        to bottom,
+        color-mix(in oklch, var(--foreground) 2.5%, transparent) 0,
+        color-mix(in oklch, var(--foreground) 2.5%, transparent) 1px,
+        transparent 1px,
+        transparent 2px
+      ),
+      radial-gradient(
+        ellipse at 50% -20%,
+        color-mix(in oklch, var(--accent) 6%, transparent),
+        transparent 70%
+      );
+    background-size:
+      100% 2px,
+      100% 100%;
   }
 
-<<<<<<< Updated upstream:app/globals.css
-  .led-up {
-    background: radial-gradient(circle at 35% 35%, oklch(0.92 0.1 150), var(--up));
-    box-shadow: 0 0 5px color-mix(in oklch, var(--up) 70%, transparent), inset 0 1px 1px rgba(255, 255, 255, 0.45);
-  }
-  .led-warn {
-    background: radial-gradient(circle at 35% 35%, oklch(0.95 0.1 85), var(--warn));
-    box-shadow: 0 0 5px color-mix(in oklch, var(--warn) 70%, transparent), inset 0 1px 1px rgba(255, 255, 255, 0.45);
-  }
-  .led-down {
-    background: radial-gradient(circle at 35% 35%, oklch(0.88 0.1 24), var(--down));
-    box-shadow: 0 0 5px color-mix(in oklch, var(--down) 70%, transparent), inset 0 1px 1px rgba(255, 255, 255, 0.45);
-  }
-  .led-accent {
-    background: radial-gradient(circle at 35% 35%, oklch(0.95 0.1 205), var(--accent));
-    box-shadow: 0 0 5px color-mix(in oklch, var(--accent) 70%, transparent), inset 0 1px 1px rgba(255, 255, 255, 0.45);
-  }
-
-  @keyframes ticker-scroll {
-    from {
-      transform: translateX(0);
-    }
-    to {
-      transform: translateX(-50%);
-    }
-  }
-  .animate-ticker {
-    animation: ticker-scroll 45s linear infinite;
-  }
-
-=======
->>>>>>> Stashed changes:web/app/globals.css
   @keyframes blink {
-    0%, 49% {
+    0%,
+    49% {
       opacity: 1;
     }
-    50%, 100% {
+    50%,
+    100% {
       opacity: 0.2;
     }
   }
@@ -147,3 +112,4 @@
     animation: blink 1.2s step-end infinite;
   }
 }
+

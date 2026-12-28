@@ -11,12 +11,15 @@ env/
 dist/
 build/
 *.egg-info/
+tsconfig.tsbuildinfo
+web/next-env.d.ts
 
 # Python cache & testing
 __pycache__/
 *.py[cod]
 *$py.class
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/
 
@@ -24,7 +27,6 @@ htmlcov/
 *.log
 *.tmp
 *.temp
-pnpm-lock.yaml
 .DS_Store
 
 # Raw ETL feeds & oversized database dumps
@@ -33,17 +35,8 @@ data/raw/
 AllPrices.json
 cards.csv
 repomix-output.xml
-data/mtg_prices_full.duckdb
-
-# .repomixignore
-lib/mock-data.ts
-components/terminal/methodology-modal.tsx
-components/terminal/strategy-lab-modal.tsx
-components/terminal/forecast-panel.tsx
-README.md
 data/*.duckdb
 data/*.duckdb.*
 models/*.joblib
 *.wal
 *.part
-data/mtg_prices.duckdb
