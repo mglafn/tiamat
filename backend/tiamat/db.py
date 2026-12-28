@@ -17,7 +17,25 @@ BUILD_DB_CONFIG: dict[str, str] = {
     "preserve_insertion_order": "false",
 }
 
+import os
 
+def _read_only_config() -> dict[str, str]:
+    cfg: dict[str, str] = {}
+    if max_memory := os.getenv("TIAMAT_DUCKDB_MAX_MEMORY"):
+        cfg["max_memory"] = max_memory
+    if threads := os.getenv("TIAMAT_DUCKDB_THREADS"):
+        cfg["threads"] = threads
+    return cfg
+
+@contextmanager
+def read_only_connection(db_path: Path) -> Iterator[duckdb.DuckDBPyConnection]:
+    """Open a read-only DuckDB connection and ensure it closes cleanly."""
+    conn = duckdb.connect(str(db_path), read_only=True, config=_read_only_config())
+    try:
+        yield conn
+    finally:
+        conn.close()
+        
 @contextmanager
 def read_only_connection(db_path: Path) -> Iterator[duckdb.DuckDBPyConnection]:
     """Open a read-only DuckDB connection and ensure it closes cleanly."""

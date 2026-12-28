@@ -1,0 +1,8 @@
+data/
+tests/
+scripts/
+run_pipeline.py
+.venv/
+__pycache__/
+*.duckdb
+*.duckdb.*

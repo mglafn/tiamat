@@ -36,7 +36,7 @@ from tiamat.schemas import (
 )
 
 logger = logging.getLogger(__name__)
-DB_TABLES = frozenset({"dim_cards", "fact_prices", "fact_card_features"})
+DB_TABLES = frozenset({"dim_cards", "fact_card_features"})
 MODEL_TABLES = frozenset({"fact_forecasts", "dim_model_metadata"})
 
 
